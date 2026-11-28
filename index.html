@@ -225,6 +225,17 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
   <div class="field">
    <label>IMENA IGRALCEV</label><div class="player-inputs" id="playerInputs"></div>
   </div>
+  <div class="actions" id="addPlayerActions"><button class="secondary" onclick="openAddPlayer()">DODAJ NOVEGA IGRALCA</button></div>
+  <form id="addPlayerForm" hidden onsubmit="addRosterPlayer(event)">
+   <div class="field">
+    <label for="newNickname">NOV VZDEVEK</label>
+    <input id="newNickname" maxlength="18" required autocomplete="off">
+   </div>
+   <div class="actions">
+    <button type="submit">SHRANI IGRALCA</button>
+    <button class="secondary" type="button" onclick="closeAddPlayer()">PREKLIČI</button>
+   </div>
+  </form>
   <div class="actions"><button onclick="startGame()">ZAČNI IGRO →</button><button class="secondary" onclick="openLab()">TESTNA SOBA</button></div>
  </div>
  <div class="panel">
@@ -412,8 +423,34 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
    <label for="leaderSearch">POIŠČI VZDEVEK</label>
    <input id="leaderSearch" type="search" placeholder="Vzdevek" oninput="renderLeaderboard()">
   </div>
-  <p class="note">Najhitrejši zaključki so ločeni po igri in pravilu. Čas teče od začetka igre do potrditve zadnjega meta, skupaj s premori.</p>
+  <div class="grid">
+   <div class="field">
+    <label for="leaderMetric">LESTVICA</label>
+    <select id="leaderMetric" onchange="renderLeaderboard()">
+     <option value="wins">Največ zmag</option>
+     <option value="ratio">Delež zmag</option>
+     <option value="average">Skupno povprečje</option>
+     <option value="peak">Najboljše povprečje v eni igri</option>
+     <option value="turns">Najmanj potez do zmage</option>
+     <option value="darts">Najmanj puščic do zmage</option>
+     <option value="time">Najhitrejša zmaga</option>
+    </select>
+   </div>
+   <div class="field">
+    <label for="leaderFormat">FORMAT IGRE</label>
+    <select id="leaderFormat" onchange="renderLeaderboard()"></select>
+   </div>
+  </div>
+  <p class="note" id="leaderMetricHelp"></p>
   <div id="leaderRows" aria-live="polite"></div>
+ </div>
+ <div class="panel">
+  <h2>Medsebojni rezultati</h2>
+  <div class="grid">
+   <div class="field"><label for="headFirst">IGRALEC 1</label><select id="headFirst" onchange="renderHeadToHead()"></select></div>
+   <div class="field"><label for="headSecond">IGRALEC 2</label><select id="headSecond" onchange="renderHeadToHead()"></select></div>
+  </div>
+  <div id="headResult" aria-live="polite"></div>
  </div>
 </section>
 </main>
@@ -425,6 +462,11 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 const $ = id => document.getElementById(id);
 const SAVE_KEY = 'dartvision-save';
 const RECORD_PREFIX = 'dartvision-completed-v1:';
+const ROSTER_KEY = 'dartvision-roster-v1';
+const RULE_NAMES = {double:'Double Out',single:'Single Out',master:'Master Out'};
+const selectedPlayers = ['Frč','Kiko'];
+let roster = loadRoster();
+let addPlayerSlot = null;
 let padMode = 'S', leaderboardReturn = 'setup';
 let game = null, editIndex = null, toastTimer = null;
 let storageWarningShown = false;
@@ -462,14 +504,90 @@ function showTab(tab) {
  if (tab === 'stats' && game) renderStats();
 }
 
+function loadRoster() {
+ try {
+  const saved = JSON.parse(localStorage.getItem(ROSTER_KEY) || '[]');
+  return ['Frč','Kiko','Ambro',...saved.filter(name=>typeof name==='string')];
+ } catch(e) {
+  return ['Frč','Kiko','Ambro'];
+ }
+}
+
+function rosterOptions(records = []) {
+ const all = new Map();
+ const names = [...roster, ...records.flatMap(record=>record.players.map(p=>p.name))];
+ for (const name of names) {
+  const key = nicknameKey(name);
+  if (key && !all.has(key)) all.set(key,name);
+ }
+ return [...all.values()];
+}
+
 function renderPlayerInputs() {
- const previous = [...$('playerInputs').querySelectorAll('input')].map(el => el.value);
+ let records = [];
+ try { records = readCompletedGames(); } catch(e) {}
+ const names = rosterOptions(records);
  $('playerInputs').innerHTML = Array.from(
   {length:Number($('playerCount').value)},
-  (_,i) => `<input id="pname${i}" maxlength="18" aria-label="Ime igralca ${i+1}"
-   placeholder="Igralec ${i+1}"
-   value="${esc(previous[i] ?? `Igralec ${i+1}`)}">`
+  (_,i) => {
+   const set = new Set(selectedPlayers.filter((_,slot)=>slot!==i && slot<Number($('playerCount').value)).map(nicknameKey));
+   const choices = names.filter(name=>!set.has(nicknameKey(name)) || nicknameKey(name)===nicknameKey(selectedPlayers[i] || ''));
+   const options = choices.map(name=>`<option value="${esc(name)}"${nicknameKey(name)===nicknameKey(selectedPlayers[i] || '')?' selected':''}>${esc(name)}</option>`);
+   return `<select id="pname${i}" aria-label="Igralec ${i+1}" onchange="chooseRosterPlayer(${i},this)">
+    <option value="">Izberi igralca ${i+1}</option>${options.join('')}<option value="">+ Dodaj novega igralca</option>
+   </select>`;
+  }
  ).join('');
+}
+
+function chooseRosterPlayer(index, select) {
+ if (select.selectedIndex===select.options.length-1) {
+  renderPlayerInputs();
+  openAddPlayer(index);
+ } else {
+  selectedPlayers[index] = select.value;
+  renderPlayerInputs();
+  $('pname'+index).focus();
+ }
+}
+
+function openAddPlayer(slot = null) {
+ addPlayerSlot = slot;
+ $('addPlayerActions').hidden = true;
+ $('addPlayerForm').hidden = false;
+ $('newNickname').focus();
+}
+
+function closeAddPlayer() {
+ addPlayerSlot = null;
+ $('addPlayerForm').reset();
+ $('addPlayerForm').hidden = true;
+ $('addPlayerActions').hidden = false;
+}
+
+function addRosterPlayer(event) {
+ event.preventDefault();
+ const name = $('newNickname').value.trim();
+ if (!name) return;
+ let records = [];
+ try { records = readCompletedGames(); } catch(e) {}
+ if (rosterOptions(records).some(existing=>nicknameKey(existing)===nicknameKey(name))) {
+  toast('Ta vzdevek je že na seznamu.');
+  return;
+ }
+ try {
+  localStorage.setItem(ROSTER_KEY, JSON.stringify([...roster.slice(3),name]));
+ } catch(e) {
+  toast('Vzdevka ni bilo mogoče shraniti.');
+  return;
+ }
+ roster.push(name);
+ const count = Number($('playerCount').value);
+ const free = Array.from({length:count},(_,i)=>i).find(i=>!selectedPlayers[i]);
+ const slot = addPlayerSlot ?? free;
+ if (slot!=null && slot<count) selectedPlayers[slot] = name;
+ closeAddPlayer();
+ renderPlayerInputs();
 }
 
 /* Pravila igre */
@@ -548,8 +666,9 @@ function startGame() {
  if (game && !game.winner && !confirm('Začnem novo tekmo in zamenjam shranjeno igro?')) return;
  const start = Number($('startScore').value);
  const names = Array.from({length:Number($('playerCount').value)},(_,i) =>
-  $('pname'+i).value.trim() || `Igralec ${i+1}`
+  $('pname'+i).value.trim()
  );
+ if (names.some(name=>!name)) { toast('Izberi vzdevek za vsakega igralca.'); return; }
  if (new Set(names.map(nicknameKey)).size !== names.length) {
   toast('Vsak igralec naj ima drug vzdevek.');
   return;
@@ -753,7 +872,8 @@ function renderCheckout() {
 }
 
 function nicknameKey(name) {
- return name.trim().normalize('NFKC').toLocaleLowerCase('sl');
+ const key = name.trim().normalize('NFKC').toLocaleLowerCase('sl');
+ return key==='frc' ? 'frč' : key;
 }
 
 function newRecordId() {
@@ -814,14 +934,15 @@ function summarizePlayers(records) {
   record.players.forEach((player,i)=>{
    const key = nicknameKey(player.name);
    const summary = players.get(key) ?? {
-    name:player.name, wins:0, losses:0, games:0, darts:0, turns:0, points:0, best:new Map()
+    name:player.name, wins:0, losses:0, games:0, darts:0, turns:0, points:0, peak:null, best:new Map()
    };
    players.set(key,summary);
-   summary.name = player.name;
+   summary.name = key==='frč' ? 'Frč' : player.name;
    summary.games++;
    summary.darts += player.darts;
    summary.turns += player.turns;
    summary.points += player.points;
+   if (player.darts) summary.peak = Math.max(summary.peak ?? 0,player.points*3/player.darts);
    if (i!==record.winner) { summary.losses++; return; }
    summary.wins++;
    const format = `${record.start} ${record.rule}`;
@@ -855,20 +976,89 @@ function closeLeaderboard() {
  window.scrollTo(0,0);
 }
 
+function statNumber(n) {
+ return n===null ? '–' : n.toLocaleString('sl-SI',{maximumFractionDigits:1});
+}
+
+function setSelectOptions(select, options, fallback = '') {
+ const selected = select.value || fallback;
+ select.innerHTML = options.map(([value,label])=>`<option value="${esc(value)}">${esc(label)}</option>`).join('');
+ if (options.some(([value])=>value===selected)) select.value = selected;
+}
+
+function headToHead(records, first, second) {
+ const result = {shared:0, first:0, second:0, other:0};
+ for (const record of records) {
+  const keys = record.players.map(p=>nicknameKey(p.name));
+  if (!keys.includes(first) || !keys.includes(second)) continue;
+  result.shared++;
+  const winner = keys[record.winner];
+  if (winner===first) result.first++;
+  else if (winner===second) result.second++;
+  else result.other++;
+ }
+ return result;
+}
+
+function renderHeadToHead(records) {
+ const first = $('headFirst');
+ const second = $('headSecond');
+ const out = $('headResult');
+ try {
+  records ??= readCompletedGames();
+  const choices = rosterOptions(records).map(name=>[nicknameKey(name),name]);
+  setSelectOptions(first, choices);
+  setSelectOptions(second, choices.filter(([key])=>key!==first.value));
+  if (!first.value || !second.value) { out.textContent = 'Za primerjavo izberi dva igralca.'; return; }
+  const result = headToHead(records,first.value,second.value);
+  out.replaceChildren();
+  if (!result.shared) { out.textContent = 'Ta igralca še nimata skupne končane igre.'; return; }
+  const line = document.createElement('p');
+  line.className = 'record-summary';
+  line.textContent = `${first.selectedOptions[0].text} ${result.first} : ${result.second} ${second.selectedOptions[0].text}`;
+  const detail = document.createElement('p');
+  detail.className = 'note';
+  detail.textContent = `${result.shared} skupnih iger · zmagal drug igralec v ${result.other} igrah`;
+  out.append(line,detail);
+ } catch(e) { out.textContent = 'Primerjave ni bilo mogoče prebrati.'; }
+}
+
 function renderLeaderboard() {
  const query = nicknameKey($('leaderSearch').value);
  const out = $('leaderRows');
  try {
-  const rules = {single:'Single Out',double:'Double Out',master:'Master Out'};
-  const players = summarizePlayers(readCompletedGames());
-  const rows = players.map((p,rank)=>({p,rank})).filter(({p})=>nicknameKey(p.name).includes(query));
+  const records = readCompletedGames();
+  const metric = $('leaderMetric').value;
+  const bestMetric = ['turns','darts','time'].includes(metric);
+  const formats = [301,501,701].flatMap(start=>
+   Object.entries(RULE_NAMES).map(([rule,label])=>[`${start} ${rule}`,`${start} · ${label}`]));
+  const filter = $('leaderFormat');
+  setSelectOptions(filter, bestMetric ? formats : [['','Vsi formati'],...formats], bestMetric?'501 double':'');
+  const format = filter.value;
+  const players = summarizePlayers(records.filter(record=>!format || `${record.start} ${record.rule}`===format));
+  const value = p => {
+   if (metric==='wins') return p.wins;
+   if (metric==='ratio') return p.wins/p.games*100;
+   if (metric==='average') return p.darts ? p.points*3/p.darts : null;
+   if (metric==='peak') return p.peak;
+   return p.best.get(format)?.[metric==='time'?'seconds':metric] ?? null;
+  };
+  const ranked = players.filter(p=>value(p)!==null).sort((a,b)=>
+   (bestMetric ? value(a)-value(b) : value(b)-value(a)) || b.wins-a.wins || a.name.localeCompare(b.name,'sl'));
+  const rows = ranked.map((p,rank)=>({p,rank})).filter(({p})=>nicknameKey(p.name).includes(query));
+  $('leaderMetricHelp').textContent = metric==='time' ?
+   'Čas teče od začetka do potrditve zadnjega meta, skupaj s premori.' :
+   bestMetric ? 'Primerjava zmag znotraj istega formata igre.' :
+   'Povprečje je preračunano na tri puščice. Delež zmag temelji na končanih igrah.';
   out.innerHTML = rows.map(({p,rank})=>`<article class="player-record">
    <h3>${rank+1}. ${esc(p.name)}</h3>
-   <div class="record-summary">${p.wins} zmag · ${p.losses} porazov · ${p.games} iger</div>
-   <div>${(p.darts ? p.points*3/p.darts : 0).toLocaleString('sl-SI',{maximumFractionDigits:1})} točk / 3 puščice · ${p.turns} potez · ${p.darts} puščic</div>
+   <div class="record-summary">${p.wins} zmag · ${p.losses} porazov · ${statNumber(p.wins/p.games*100)} % zmag</div>
+   <div>${p.games} iger · ${p.turns} potez · ${p.darts} puščic</div>
+   <div>Povprečje ${statNumber(p.darts?p.points*3/p.darts:null)} · najboljša igra ${statNumber(p.peak)} točk / 3 puščice</div>
    ${[...p.best.values()].sort((a,b)=>a.start-b.start || a.rule.localeCompare(b.rule)).map(best=>
-    `<div class="record-best">${best.start} · ${rules[best.rule]} · najmanj ${best.turns} potez / ${best.darts} puščic${best.seconds===null?'':` · najhitreje ${formatElapsed(best.seconds)}`}</div>`).join('')}
-  </article>`).join('') || (players.length?'Za ta vzdevek ni zadetkov.':'Še ni končanih iger.');
+    `<div class="record-best">${best.start} · ${RULE_NAMES[best.rule]} · najmanj ${best.turns} potez / ${best.darts} puščic${best.seconds===null?'':` · najhitreje ${formatElapsed(best.seconds)}`}</div>`).join('')}
+  </article>`).join('') || (ranked.length?'Za ta vzdevek ni zadetkov.':'Za to lestvico še ni rezultatov.');
+  renderHeadToHead(records);
  } catch(e) {
   out.textContent = 'Lestvice ni bilo mogoče prebrati.';
  }
@@ -912,6 +1102,7 @@ function backToSetup() {
  saveGame(false);
  stopCamera();
  showScreen('setup');
+ renderPlayerInputs();
 }
 
 function newGame() {
@@ -922,6 +1113,7 @@ function newGame() {
  try { localStorage.removeItem(SAVE_KEY); } catch(e) {}
  $('resumeBtn').hidden = true;
  showScreen('setup');
+ renderPlayerInputs();
 }
 
 function saveGame(show=false) {
