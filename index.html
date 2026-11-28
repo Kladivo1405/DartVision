@@ -129,6 +129,22 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
  .panel{padding:15px}.scoreboard{grid-template-columns:repeat(2,minmax(0,1fr))}
  .score{font-size:36px}.pad{grid-template-columns:repeat(4,minmax(0,1fr))}
 }
+.header-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px}
+.turn-actions{
+ position:sticky;z-index:3;top:0;display:flex;gap:6px;padding:7px 0;
+ background:#17201a;box-shadow:0 5px 9px #10171175;margin:8px 0 10px
+}
+.turn-actions button{flex:1;min-width:0;padding:8px 6px;font-size:13px}
+.turn-actions button:first-child{flex:1.6}
+.pad-modes,.pad-special{display:flex;gap:6px;margin-bottom:8px}
+.pad-modes button,.pad-special button{flex:1;min-width:0;padding:8px 4px}
+.pad-modes button[aria-pressed="true"]{background:var(--green);color:#10170e}
+.player-record{border-top:1px solid var(--line);padding:13px 0}
+.player-record:last-child{padding-bottom:0}
+.player-record h3{margin-bottom:6px;overflow-wrap:anywhere}
+.record-summary{color:var(--green);font-weight:800;margin-bottom:5px}
+.record-best{color:var(--muted);font-size:13px;line-height:1.6}
+@media(max-width:600px){.pad{grid-template-columns:repeat(5,minmax(0,1fr))}}
 </style>
 </head>
 <body>
@@ -137,7 +153,10 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
   <div class="brand">DART<span>VISION</span></div>
   <div class="sub">SMART DARTS SCORING</div>
  </div>
- <button class="secondary tiny" id="resumeBtn" hidden onclick="resumeGame()">NADALJUJ IGRO</button>
+ <div class="header-actions">
+  <button class="secondary tiny" onclick="openLeaderboard()">LESTVICA</button>
+  <button class="secondary tiny" id="resumeBtn" hidden onclick="resumeGame()">NADALJUJ IGRO</button>
+ </div>
 </header>
 <main>
 <section id="setup" class="screen active">
@@ -198,18 +217,18 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
    <div class="dart-row" id="dartRow"></div>
    <div class="current-entry" id="turnTotal"></div>
    <p class="note" id="editHelp">Za popravek tapni že vnesen met, nato izberi pravilen zadetek.</p>
-   <div class="pad" id="scorePad"></div>
-   <div class="actions">
-    <button class="secondary" onclick="undoDart()">RAZVELJAVI MET</button>
-    <button class="secondary" onclick="clearTurn()">POČISTI POTEZO</button>
-   </div>
-   <div class="actions">
+   <div class="turn-actions" aria-label="Upravljanje poteze">
     <button id="confirmBtn" onclick="confirmTurn()" disabled>POTRDI POTEZO</button>
+    <button class="secondary" id="undoBtn" onclick="undoDart()" disabled>RAZVELJAVI</button>
+    <button class="secondary" id="clearBtn" onclick="clearTurn()" disabled>POČISTI</button>
    </div>
-   <p class="note" style="margin:12px 0 0">
-    Potrditev je mogoča tudi po enem ali dveh metih. Po treh metih, bustu
-    ali zaključku aplikacija počaka na tvojo potrditev.
-   </p>
+   <div class="pad-modes" aria-label="Množitelj zadetka">
+    <button id="modeS" class="secondary" onclick="setPadMode('S')">Enojno</button>
+    <button id="modeD" class="secondary" onclick="setPadMode('D')">Dvojno</button>
+    <button id="modeT" class="secondary" onclick="setPadMode('T')">Trojno</button>
+   </div>
+   <div class="pad" id="scorePad"></div>
+   <div class="pad-special" style="margin-top:8px" id="specialPad"></div>
   </div>
   <div class="checkout">
    <div class="eyebrow">Checkout namig</div><div id="checkoutText"></div>
@@ -345,6 +364,19 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
  </div>
  <div class="panel" id="finalStats"></div>
 </section>
+<section id="leaderboard" class="screen">
+ <div class="panel">
+  <div class="actions" style="margin:0 0 16px"><button class="secondary" onclick="closeLeaderboard()">NAZAJ</button></div>
+  <h1>Lestvica vseh iger</h1>
+  <p class="note">Končane igre v tem brskalniku. Uporabljaj isti vzdevek za skupno statistiko.</p>
+  <div class="field">
+   <label for="leaderSearch">POIŠČI VZDEVEK</label>
+   <input id="leaderSearch" type="search" placeholder="Vzdevek" oninput="renderLeaderboard()">
+  </div>
+  <p class="note">Najhitrejši zaključki so ločeni po igri in pravilu. Čas teče od začetka igre do potrditve zadnjega meta, skupaj s premori.</p>
+  <div id="leaderRows" aria-live="polite"></div>
+ </div>
+</section>
 </main>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
@@ -353,6 +385,8 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 
 const $ = id => document.getElementById(id);
 const SAVE_KEY = 'dartvision-save';
+const RECORD_PREFIX = 'dartvision-completed-v1:';
+let padMode = 'S', leaderboardReturn = 'setup';
 let game = null, editIndex = null, toastTimer = null;
 let storageWarningShown = false;
 
@@ -477,12 +511,19 @@ function startGame() {
  const names = Array.from({length:Number($('playerCount').value)},(_,i) =>
   $('pname'+i).value.trim() || `Igralec ${i+1}`
  );
+ if (new Set(names.map(nicknameKey)).size !== names.length) {
+  toast('Vsak igralec naj ima drug vzdevek.');
+  return;
+ }
+ archiveSavedWinner();
  game = {
+  recordId: newRecordId(), startedAt: Date.now(),
   version:4,start,rule:$('outRule').value,
   players:names.map(name => ({name,score:start,darts:0,points:0,turns:0,history:[]})),
   current:0,throws:[],history:[],winner:null
  };
  editIndex = null;
+ padMode = 'S';
  resetDetection(false);
  showScreen('game');
  showTab('play');
@@ -567,11 +608,13 @@ function confirmTurn() {
 
  if (state.win) {
   game.winner = p.name;
+  game.finishedAt = Date.now();
   saveGame(false);
   showWinner();
   return;
  }
  game.current = (game.current+1) % game.players.length;
+ padMode = 'S';
  renderGame();
  setDetectionMessage(
   'Poteza potrjena — odstrani puščice.',
@@ -615,19 +658,10 @@ function renderGame() {
   `Popravljaš met ${editIndex+1}. Izberi pravilen zadetek.`;
 
  const locked = editIndex === null && (game.throws.length>=3 || state.terminal);
- const padShots = [
-  ...Array.from({length:20},(_,i) => dart(i+1,'S')),
-  dart(0,'MISS'),dart(25,'S'),dart(25,'D'),
-  ...Array.from({length:20},(_,i) => dart(i+1,'D')),
-  ...Array.from({length:20},(_,i) => dart(i+1,'T'))
- ];
- $('scorePad').innerHTML = padShots.map(d =>
-  `<button ${locked?'disabled':''}
-   class="${d.n===25?'bull':d.m==='S'?'':'mult'}"
-   onclick="addDart(${d.n},'${d.m}')">${esc(d.label)}</button>`
- ).join('');
+ renderPad(locked);
 
  const count = game.throws.length;
+ $('undoBtn').disabled = $('clearBtn').disabled = !count;
  for (const id of ['confirmBtn','cameraConfirm']) {
   $(id).disabled = count===0 || !!pending;
   $(id).textContent = state.bust ? 'POTRDI BUST' :
@@ -637,6 +671,24 @@ function renderGame() {
   `${p.name} · ostanek ${p.score} · vnesenih ${count}/3 metov`;
  renderCheckout();
  saveGame(false);
+}
+
+function setPadMode(mode) {
+ if (!game) return;
+ padMode = mode;
+ renderPad(editIndex === null && (game.throws.length >= 3 || currentState().terminal));
+}
+
+function renderPad(locked) {
+ for (const mode of ['S','D','T']) {
+  $('mode'+mode).setAttribute('aria-pressed', String(mode===padMode));
+  $('mode'+mode).disabled = locked;
+ }
+ const buttons = darts => darts.map(d =>
+  `<button ${locked?'disabled':''} class="${d.n===25?'bull':d.m==='S'?'':'mult'}"
+   onclick="addDart(${d.n},'${d.m}')">${esc(d.label)}</button>`).join('');
+ $('scorePad').innerHTML = buttons(Array.from({length:20},(_,i)=>dart(i+1,padMode)));
+ $('specialPad').innerHTML = buttons([dart(0,'MISS'), dart(25,'S'), dart(25,'D')]);
 }
 
 function renderCheckout() {
@@ -658,6 +710,128 @@ function renderCheckout() {
    <div class="note">${rules[game.rule]} · na voljo ${available} ${available===1?'puščica':'puščice'}</div>`+
   (route ? `<div>${route.map(esc).join(' → ')}</div>` :
    '<div class="note">S preostalimi puščicami ni veljavnega checkouta.</div>');
+}
+
+function nicknameKey(name) {
+ return name.trim().normalize('NFKC').toLocaleLowerCase('sl');
+}
+
+function newRecordId() {
+ return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function readCompletedGames() {
+ const records = [];
+ for (let i=0;i<localStorage.length;i++) {
+  const key = localStorage.key(i);
+  if (!key?.startsWith(RECORD_PREFIX)) continue;
+  const raw = localStorage.getItem(key);
+  if (raw) records.push(JSON.parse(raw));
+ }
+ return records;
+}
+
+function recordCompletedGame(finished) {
+ const winner = finished?.players.findIndex(player=>player.score===0);
+ if (winner == null || winner < 0) return true;
+ try {
+  if (!finished.recordId) {
+   finished.recordId = newRecordId();
+   localStorage.setItem(SAVE_KEY, JSON.stringify(finished));
+  }
+  const start = finished.startedAt;
+  const end = finished.finishedAt;
+  const key = RECORD_PREFIX + finished.recordId;
+  if (localStorage.getItem(key) !== null) return true;
+  const seconds = Number.isFinite(start) && Number.isFinite(end) && end >= start ? Math.floor((end-start)/1000) : null;
+  const record = {
+   id:finished.recordId, start:finished.start, rule:finished.rule,
+   recordedAt:Date.now(),
+   seconds, winner,
+   players:finished.players.map(({name,darts,turns,points})=>({name,darts,turns,points}))
+  };
+  localStorage.setItem(key, JSON.stringify(record));
+  return true;
+ } catch(e) {
+  toast('Rezultata ni bilo mogoče shraniti na lestvico.');
+  return false;
+ }
+}
+
+function archiveSavedWinner() {
+ try {
+  const raw = localStorage.getItem(SAVE_KEY);
+  if (!raw || !JSON.parse(raw)?.winner) return true;
+  return recordCompletedGame(restoreGame(raw).g);
+ } catch(e) {
+  return true;
+ }
+}
+
+function summarizePlayers(records) {
+ const players = new Map();
+ for (const record of [...records].sort((a,b)=>a.recordedAt-b.recordedAt)) {
+  record.players.forEach((player,i)=>{
+   const key = nicknameKey(player.name);
+   const summary = players.get(key) ?? {
+    name:player.name, wins:0, losses:0, games:0, darts:0, turns:0, points:0, best:new Map()
+   };
+   players.set(key,summary);
+   summary.name = player.name;
+   summary.games++;
+   summary.darts += player.darts;
+   summary.turns += player.turns;
+   summary.points += player.points;
+   if (i!==record.winner) { summary.losses++; return; }
+   summary.wins++;
+   const format = `${record.start} ${record.rule}`;
+   const best = summary.best.get(format) ?? {start:record.start,rule:record.rule,turns:Infinity,darts:Infinity,seconds:null};
+   best.turns = Math.min(best.turns,player.turns);
+   best.darts = Math.min(best.darts,player.darts);
+   if (record.seconds!==null) best.seconds = best.seconds===null ? record.seconds : Math.min(best.seconds,record.seconds);
+   summary.best.set(format,best);
+  });
+ }
+ return [...players.values()].sort((a,b)=>
+  b.wins-a.wins || (b.points/(b.darts||1))-(a.points/(a.darts||1)) || a.name.localeCompare(b.name,'sl'));
+}
+
+function formatElapsed(seconds) {
+ const minutes = Math.floor(seconds/60);
+ return `${minutes} min ${seconds%60} s`;
+}
+
+function openLeaderboard() {
+ if ($('leaderboard').classList.contains('active')) return;
+ leaderboardReturn = document.querySelector('.screen.active')?.id ?? 'setup';
+ archiveSavedWinner();
+ renderLeaderboard();
+ showScreen('leaderboard');
+ window.scrollTo(0,0);
+}
+
+function closeLeaderboard() {
+ showScreen(leaderboardReturn);
+ window.scrollTo(0,0);
+}
+
+function renderLeaderboard() {
+ const query = nicknameKey($('leaderSearch').value);
+ const out = $('leaderRows');
+ try {
+  const rules = {single:'Single Out',double:'Double Out',master:'Master Out'};
+  const players = summarizePlayers(readCompletedGames());
+  const rows = players.map((p,rank)=>({p,rank})).filter(({p})=>nicknameKey(p.name).includes(query));
+  out.innerHTML = rows.map(({p,rank})=>`<article class="player-record">
+   <h3>${rank+1}. ${esc(p.name)}</h3>
+   <div class="record-summary">${p.wins} zmag · ${p.losses} porazov · ${p.games} iger</div>
+   <div>${(p.darts ? p.points*3/p.darts : 0).toLocaleString('sl-SI',{maximumFractionDigits:1})} točk / 3 puščice · ${p.turns} potez · ${p.darts} puščic</div>
+   ${[...p.best.values()].sort((a,b)=>a.start-b.start || a.rule.localeCompare(b.rule)).map(best=>
+    `<div class="record-best">${best.start} · ${rules[best.rule]} · najmanj ${best.turns} potez / ${best.darts} puščic${best.seconds===null?'':` · najhitreje ${formatElapsed(best.seconds)}`}</div>`).join('')}
+  </article>`).join('') || (players.length?'Za ta vzdevek ni zadetkov.':'Še ni končanih iger.');
+ } catch(e) {
+  out.textContent = 'Lestvice ni bilo mogoče prebrati.';
+ }
 }
 
 function statsMarkup() {
@@ -683,6 +857,7 @@ function renderStats() {
 }
 
 function showWinner() {
+ recordCompletedGame(game);
  stopCamera();
  showScreen('finished');
  $('winnerName').textContent = game.winner;
@@ -700,6 +875,7 @@ function backToSetup() {
 }
 
 function newGame() {
+ if (game?.winner) recordCompletedGame(game);
  stopCamera();
  game = null;
  editIndex = null;
