@@ -137,6 +137,7 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 .turn-actions button{flex:1;min-width:0;padding:8px 6px;font-size:13px}
 .turn-actions button:first-child{flex:1.6}
 .pad-modes,.pad-special{display:flex;gap:6px;margin-bottom:8px}
+.pad-special{margin-top:8px}
 .pad-modes button,.pad-special button{flex:1;min-width:0;padding:8px 4px}
 .pad-modes button[aria-pressed="true"]{background:var(--green);color:#10170e}
 .player-record{border-top:1px solid var(--line);padding:13px 0}
@@ -144,7 +145,43 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 .player-record h3{margin-bottom:6px;overflow-wrap:anywhere}
 .record-summary{color:var(--green);font-weight:800;margin-bottom:5px}
 .record-best{color:var(--muted);font-size:13px;line-height:1.6}
-@media(max-width:600px){.pad{grid-template-columns:repeat(5,minmax(0,1fr))}}
+@media(max-width:600px){
+ body:has(#game.active #playTab:not([hidden])) header{padding:5px 10px;gap:6px}
+ body:has(#game.active #playTab:not([hidden])) .sub{display:none}
+ body:has(#game.active #playTab:not([hidden])) .brand{font-size:18px;letter-spacing:.5px}
+ body:has(#game.active #playTab:not([hidden])) main{padding:0 9px 24px}
+ #gameTabs{margin-bottom:6px;gap:5px}
+ #gameTabs .tab{padding:6px 10px;font-size:12px}
+ #playTab .scoreboard{gap:5px;margin-bottom:6px}
+ #playTab .player-card{
+  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:1px 5px;
+  padding:5px 7px;border-radius:10px
+ }
+ #playTab .score{font-size:clamp(23px,7vw,31px);line-height:1;margin:0;grid-column:2;grid-row:1 / span 2}
+ #playTab .mini,#playTab .tag{font-size:10px;line-height:1.15}
+ #playTab .tag{grid-column:1 / -1}
+ #playTab .turn-panel{padding:7px;border-radius:12px;margin-bottom:8px}
+ #playTab .turn-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:4px}
+ #playTab #turnLabel{display:none}
+ #playTab #turnTitle{font-size:15px;margin:0;min-width:0;overflow-wrap:anywhere}
+ #playTab .current-entry{font-size:14px;line-height:1.2;padding:0;text-align:right}
+ #dartRow{gap:4px}
+ #dartRow .dart-box{
+  display:flex;align-items:center;justify-content:center;gap:5px;
+  padding:4px;border-radius:8px;line-height:1.15
+ }
+ #dartRow .dart-box b{font-size:17px}
+ #dartRow .dart-box small:first-child{font-size:10px}
+ #dartRow .dart-box small:last-child{display:none}
+ #editHelp:not(.editing){display:none}
+ #editHelp.editing{margin:4px 0;line-height:1.25}
+ #playTab .turn-actions{margin:3px 0;padding:2px 0;gap:4px}
+ #playTab .turn-actions button{font-size:clamp(10px,3vw,13px)}
+ #playTab .pad-modes,#playTab .pad-special{gap:4px;margin-bottom:4px}
+ #playTab .pad{grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}
+ #playTab .pad button{padding:4px;border-radius:8px}
+ #playTab .pad-special{margin-top:4px}
+}
 </style>
 </head>
 <body>
@@ -211,11 +248,13 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 
  <div id="playTab">
   <div class="scoreboard" id="scoreboard"></div>
-  <div class="panel">
+  <div class="panel turn-panel">
    <div class="eyebrow" id="turnLabel"></div>
-   <h2 id="turnTitle"></h2>
+   <div class="turn-heading">
+    <h2 id="turnTitle"></h2>
+    <div class="current-entry" id="turnTotal" role="status"></div>
+   </div>
    <div class="dart-row" id="dartRow"></div>
-   <div class="current-entry" id="turnTotal"></div>
    <p class="note" id="editHelp">Za popravek tapni že vnesen met, nato izberi pravilen zadetek.</p>
    <div class="turn-actions" aria-label="Upravljanje poteze">
     <button id="confirmBtn" onclick="confirmTurn()" disabled>POTRDI POTEZO</button>
@@ -228,7 +267,7 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
     <button id="modeT" class="secondary" onclick="setPadMode('T')">Trojno</button>
    </div>
    <div class="pad" id="scorePad"></div>
-   <div class="pad-special" style="margin-top:8px" id="specialPad"></div>
+   <div class="pad-special" id="specialPad"></div>
   </div>
   <div class="checkout">
    <div class="eyebrow">Checkout namig</div><div id="checkoutText"></div>
@@ -653,6 +692,7 @@ function renderGame() {
  $('turnTotal').textContent = state.bust ? 'BUST — rezultat ostane enak' :
   state.win ? 'ZAKLJUČEK — potrdi potezo' :
   `${state.total} točk · ostane ${state.remaining}`;
+ $('editHelp').classList.toggle('editing', editIndex !== null);
  $('editHelp').textContent = editIndex === null ?
   'Za popravek tapni že vnesen met, nato izberi pravilen zadetek.' :
   `Popravljaš met ${editIndex+1}. Izberi pravilen zadetek.`;
@@ -665,7 +705,7 @@ function renderGame() {
  for (const id of ['confirmBtn','cameraConfirm']) {
   $(id).disabled = count===0 || !!pending;
   $(id).textContent = state.bust ? 'POTRDI BUST' :
-   state.win ? 'POTRDI ZAKLJUČEK' : `POTRDI ${count} ${count===1?'MET':count===2?'META':'METE'}`;
+   state.win ? 'POTRDI ZAKLJUČEK' : !count ? 'POTRDI POTEZO' : `POTRDI ${count} ${count===1?'MET':count===2?'META':'METE'}`;
  }
  $('cameraTurn').textContent =
   `${p.name} · ostanek ${p.score} · vnesenih ${count}/3 metov`;
