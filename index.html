@@ -143,6 +143,13 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 .player-record{border-top:1px solid var(--line);padding:13px 0}
 .player-record:last-child{padding-bottom:0}
 .player-record h3{margin-bottom:6px;overflow-wrap:anywhere}
+.leader-overview{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.leader-overview th,.leader-overview td{border-top:1px solid var(--line);padding:9px 4px;text-align:right}
+.leader-overview th{color:var(--muted);font-size:12px}
+.leader-overview th:first-child,.leader-overview td:first-child{text-align:left;overflow-wrap:anywhere}
+.leader-overview th:not(:first-child),.leader-overview td:not(:first-child){white-space:nowrap}
+.leader-overview td:nth-child(2),.ranked-stat{color:var(--green);font-weight:900}
+.player-counts{display:block}
 .record-summary{color:var(--green);font-weight:800;margin-bottom:5px}
 .record-best{color:var(--muted);font-size:13px;line-height:1.6}
 @media(max-width:600px){
@@ -159,6 +166,7 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
  }
  #playTab .score{font-size:clamp(23px,7vw,31px);line-height:1;margin:0;grid-column:2;grid-row:1 / span 2}
  #playTab .mini,#playTab .tag{font-size:10px;line-height:1.15}
+ #playTab .player-counts{display:none}
  #playTab .tag{grid-column:1 / -1}
  #playTab .turn-panel{padding:7px;border-radius:12px;margin-bottom:8px}
  #playTab .turn-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:4px}
@@ -417,12 +425,16 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 <section id="leaderboard" class="screen">
  <div class="panel">
   <div class="actions" style="margin:0 0 16px"><button class="secondary" onclick="closeLeaderboard()">NAZAJ</button></div>
-  <h1>Lestvica vseh iger</h1>
+  <h1>Skupna lestvica</h1>
   <p class="note">Končane igre v tem brskalniku. Uporabljaj isti vzdevek za skupno statistiko.</p>
   <div class="field">
    <label for="leaderSearch">POIŠČI VZDEVEK</label>
    <input id="leaderSearch" type="search" placeholder="Vzdevek" oninput="renderLeaderboard()">
   </div>
+  <div id="leaderOverview" aria-live="polite"></div>
+ </div>
+ <div class="panel">
+  <h2>Podrobne lestvice</h2>
   <div class="grid">
    <div class="field">
     <label for="leaderMetric">LESTVICA</label>
@@ -796,14 +808,20 @@ function dartsMarkup(editable) {
 function renderGame() {
  if (!game) return;
  const p = game.players[game.current], state = currentState();
- $('scoreboard').innerHTML = game.players.map((player,i) =>
-  `<div class="player-card ${i===game.current?'current':''}">
+ $('scoreboard').innerHTML = game.players.map((player,i) => {
+  const active = i===game.current;
+  const attempts = player.darts + (active ? state.count : 0);
+  const points = player.points + (active && !state.bust ? state.total : 0);
+  const average = statNumber(attempts ? points*3/attempts : null);
+  return `<div class="player-card ${active?'current':''}">
    <div class="name">${esc(player.name)}</div>
    <div class="score">${player.score}</div>
-   <div class="mini">${player.turns} potez · ${player.darts} puščic</div>
-   ${i===game.current?'<div class="tag">● NA VRSTI</div>':''}
-  </div>`
- ).join('');
+   <div class="mini">Povp. ${average} / 3
+    <span class="player-counts">${player.turns} potez · ${player.darts} puščic</span>
+   </div>
+   ${active?'<div class="tag">● NA VRSTI</div>':''}
+  </div>`;
+ }).join('');
  $('turnLabel').textContent = `IGRALEC ${game.current+1} / ${game.players.length}`;
  $('turnTitle').textContent = p.name;
  $('dartRow').innerHTML = dartsMarkup(true);
@@ -1023,11 +1041,27 @@ function renderHeadToHead(records) {
  } catch(e) { out.textContent = 'Primerjave ni bilo mogoče prebrati.'; }
 }
 
+function renderLeaderboardOverview(players, query) {
+ const ranked = [...players].sort((a,b)=>
+  b.wins-a.wins || b.wins/b.games-a.wins/a.games || a.name.localeCompare(b.name,'sl'));
+ const rows = ranked.map((player,rank)=>({player,rank})).filter(({player})=>nicknameKey(player.name).includes(query));
+ $('leaderOverview').innerHTML = rows.length ?
+  `<table class="leader-overview" aria-label="Skupna lestvica po zmagah">
+   <thead><tr><th scope="col">Igralec</th><th scope="col">Zmage</th><th scope="col">Delež zmag</th></tr></thead>
+   <tbody>${rows.map(({player,rank})=>`<tr>
+    <td>${rank+1}. ${esc(player.name)}</td><td>${player.wins}</td>
+    <td>${statNumber(player.wins/player.games*100)} %</td>
+   </tr>`).join('')}</tbody>
+  </table>` : (players.length?'Za ta vzdevek ni zadetkov.':'Še ni končanih iger.');
+}
+
 function renderLeaderboard() {
  const query = nicknameKey($('leaderSearch').value);
  const out = $('leaderRows');
  try {
   const records = readCompletedGames();
+  const overall = summarizePlayers(records);
+  renderLeaderboardOverview(overall, query);
   const metric = $('leaderMetric').value;
   const bestMetric = ['turns','darts','time'].includes(metric);
   const formats = [301,501,701].flatMap(start=>
@@ -1035,7 +1069,8 @@ function renderLeaderboard() {
   const filter = $('leaderFormat');
   setSelectOptions(filter, bestMetric ? formats : [['','Vsi formati'],...formats], bestMetric?'501 double':'');
   const format = filter.value;
-  const players = summarizePlayers(records.filter(record=>!format || `${record.start} ${record.rule}`===format));
+  const players = format ? summarizePlayers(records.filter(record=>`${record.start} ${record.rule}`===format)) : overall;
+  const highlight = (key,text) => key===metric ? `<strong class="ranked-stat">${text}</strong>` : text;
   const value = p => {
    if (metric==='wins') return p.wins;
    if (metric==='ratio') return p.wins/p.games*100;
@@ -1052,15 +1087,16 @@ function renderLeaderboard() {
    'Povprečje je preračunano na tri puščice. Delež zmag temelji na končanih igrah.';
   out.innerHTML = rows.map(({p,rank})=>`<article class="player-record">
    <h3>${rank+1}. ${esc(p.name)}</h3>
-   <div class="record-summary">${p.wins} zmag · ${p.losses} porazov · ${statNumber(p.wins/p.games*100)} % zmag</div>
+   <div>${highlight('wins',`${p.wins} zmag`)} · ${p.losses} porazov · ${highlight('ratio',`${statNumber(p.wins/p.games*100)} % zmag`)}</div>
    <div>${p.games} iger · ${p.turns} potez · ${p.darts} puščic</div>
-   <div>Povprečje ${statNumber(p.darts?p.points*3/p.darts:null)} · najboljša igra ${statNumber(p.peak)} točk / 3 puščice</div>
+   <div>Povprečje ${highlight('average',statNumber(p.darts?p.points*3/p.darts:null))} · najboljša igra ${highlight('peak',statNumber(p.peak))} točk / 3 puščice</div>
    ${[...p.best.values()].sort((a,b)=>a.start-b.start || a.rule.localeCompare(b.rule)).map(best=>
-    `<div class="record-best">${best.start} · ${RULE_NAMES[best.rule]} · najmanj ${best.turns} potez / ${best.darts} puščic${best.seconds===null?'':` · najhitreje ${formatElapsed(best.seconds)}`}</div>`).join('')}
+    `<div class="record-best">${best.start} · ${RULE_NAMES[best.rule]} · najmanj ${highlight('turns',`${best.turns} potez`)} / ${highlight('darts',`${best.darts} puščic`)}${best.seconds===null?'':` · najhitreje ${highlight('time',formatElapsed(best.seconds))}`}</div>`).join('')}
   </article>`).join('') || (ranked.length?'Za ta vzdevek ni zadetkov.':'Za to lestvico še ni rezultatov.');
   renderHeadToHead(records);
  } catch(e) {
-  out.textContent = 'Lestvice ni bilo mogoče prebrati.';
+  $('leaderOverview').textContent = 'Lestvice ni bilo mogoče prebrati.';
+  out.textContent = '';
  }
 }
 
@@ -1068,7 +1104,7 @@ function statsMarkup() {
  return game.players.map(p =>
   `<div class="history-row">
    <b>${esc(p.name)}</b>
-   <span>${p.score} ostanek · ${p.darts} puščic ·
+   <span>${p.score} ostanek · ${p.turns} potez · ${p.darts} puščic ·
     ${p.darts?(p.points/p.darts*3).toFixed(1):'0.0'} avg/3</span>
   </div>`
  ).join('');
