@@ -190,6 +190,17 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
  #playTab .pad button{padding:4px;border-radius:8px}
  #playTab .pad-special{margin-top:4px}
 }
+.player-choice{display:flex;align-items:center;gap:8px;min-width:0}
+.player-choice select{min-width:0}
+.profile-avatar{
+ width:36px;height:36px;flex:none;border-radius:50%;object-fit:cover;
+ display:inline-grid;place-items:center;background:var(--panel2);color:var(--green);
+ border:1px solid var(--line);font-weight:800;vertical-align:middle
+}
+#winnerAvatar .profile-avatar{width:144px;height:144px;font-size:48px;border-color:var(--green)}
+#winnerAvatar{margin:12px auto 0}
+.profile-settings{margin-top:14px}
+.profile-settings summary{cursor:pointer;color:var(--muted);padding:8px 0}
 </style>
 </head>
 <body>
@@ -239,11 +250,29 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
     <label for="newNickname">NOV VZDEVEK</label>
     <input id="newNickname" maxlength="18" required autocomplete="off">
    </div>
+   <div class="field">
+    <label for="newSelfie">SELFIE</label>
+    <input id="newSelfie" type="file" accept="image/*" capture="user" required>
+   </div>
    <div class="actions">
     <button type="submit">SHRANI IGRALCA</button>
     <button class="secondary" type="button" onclick="closeAddPlayer()">PREKLIČI</button>
    </div>
   </form>
+  <details class="profile-settings">
+   <summary>Profilne slike obstoječih igralcev</summary>
+   <form id="editAvatarForm" onsubmit="updatePlayerAvatar(event)">
+    <div class="field">
+     <label for="avatarPlayer">IGRALEC</label>
+     <select id="avatarPlayer"></select>
+    </div>
+    <div class="field">
+     <label for="existingSelfie">PROFILNA SLIKA</label>
+     <input id="existingSelfie" type="file" accept="image/*" required>
+    </div>
+    <div class="actions"><button type="submit">SHRANI SLIKO</button></div>
+   </form>
+  </details>
   <div class="actions"><button onclick="startGame()">ZAČNI IGRO →</button><button class="secondary" onclick="openLab()">TESTNA SOBA</button></div>
  </div>
  <div class="panel">
@@ -413,10 +442,11 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 
 <section id="finished" class="screen">
  <div class="panel" style="text-align:center">
-  <div style="font-size:60px">🏆</div>
   <div class="eyebrow">ZMAGOVALEC</div><h1 id="winnerName"></h1>
+  <div id="winnerAvatar"></div>
   <div class="actions">
-   <button onclick="newGame()">NOVA IGRA</button>
+   <button onclick="backToSetup()">OK</button>
+   <button class="secondary" onclick="newGame()">NOVA IGRA</button>
    <button class="secondary" onclick="showFinalStats()">STATISTIKA</button>
   </div>
  </div>
@@ -475,10 +505,12 @@ const $ = id => document.getElementById(id);
 const SAVE_KEY = 'dartvision-save';
 const RECORD_PREFIX = 'dartvision-completed-v1:';
 const ROSTER_KEY = 'dartvision-roster-v1';
+const AVATAR_PREFIX = 'dartvision-avatar-v1:';
 const RULE_NAMES = {double:'Double Out',single:'Single Out',master:'Master Out'};
 const selectedPlayers = ['Frč','Kiko'];
 let roster = loadRoster();
 let addPlayerSlot = null;
+let addPlayerRequest = 0;
 let padMode = 'S', leaderboardReturn = 'setup';
 let game = null, editIndex = null, toastTimer = null;
 let storageWarningShown = false;
@@ -535,19 +567,50 @@ function rosterOptions(records = []) {
  return [...all.values()];
 }
 
+function avatarMarkup(name) {
+ let photo;
+ try { photo = localStorage.getItem(AVATAR_PREFIX + nicknameKey(name)); } catch(e) {}
+ if (/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(photo)) {
+  return `<img class="profile-avatar" src="${photo}" alt="">`;
+ }
+ const initial = Array.from(name)[0]?.toLocaleUpperCase('sl') || '–';
+ return `<span class="profile-avatar" aria-hidden="true">${esc(initial)}</span>`;
+}
+
+async function encodeAvatar(file) {
+ if (!file) throw Error('Izberi ali posnemi fotografijo.');
+ const url = URL.createObjectURL(file);
+ try {
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  const side = Math.min(image.naturalWidth,image.naturalHeight);
+  if (!side) throw Error('Fotografija ni veljavna.');
+  const size = Math.min(side,384);
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d',{alpha:false});
+  ctx.drawImage(image,(image.naturalWidth-side)/2,(image.naturalHeight-side)/2,side,side,0,0,size,size);
+  return canvas.toDataURL('image/jpeg',.82);
+ } finally {
+  URL.revokeObjectURL(url);
+ }
+}
+
 function renderPlayerInputs() {
  let records = [];
  try { records = readCompletedGames(); } catch(e) {}
  const names = rosterOptions(records);
+ setSelectOptions($('avatarPlayer'),names.map(name=>[name,name]));
  $('playerInputs').innerHTML = Array.from(
   {length:Number($('playerCount').value)},
   (_,i) => {
    const set = new Set(selectedPlayers.filter((_,slot)=>slot!==i && slot<Number($('playerCount').value)).map(nicknameKey));
    const choices = names.filter(name=>!set.has(nicknameKey(name)) || nicknameKey(name)===nicknameKey(selectedPlayers[i] || ''));
    const options = choices.map(name=>`<option value="${esc(name)}"${nicknameKey(name)===nicknameKey(selectedPlayers[i] || '')?' selected':''}>${esc(name)}</option>`);
-   return `<select id="pname${i}" aria-label="Igralec ${i+1}" onchange="chooseRosterPlayer(${i},this)">
+   return `<div class="player-choice">${avatarMarkup(selectedPlayers[i] || '')}<select id="pname${i}" aria-label="Igralec ${i+1}" onchange="chooseRosterPlayer(${i},this)">
     <option value="">Izberi igralca ${i+1}</option>${options.join('')}<option value="">+ Dodaj novega igralca</option>
-   </select>`;
+   </select></div>`;
   }
  ).join('');
 }
@@ -564,6 +627,7 @@ function chooseRosterPlayer(index, select) {
 }
 
 function openAddPlayer(slot = null) {
+ addPlayerRequest++;
  addPlayerSlot = slot;
  $('addPlayerActions').hidden = true;
  $('addPlayerForm').hidden = false;
@@ -571,35 +635,74 @@ function openAddPlayer(slot = null) {
 }
 
 function closeAddPlayer() {
+ addPlayerRequest++;
  addPlayerSlot = null;
  $('addPlayerForm').reset();
  $('addPlayerForm').hidden = true;
  $('addPlayerActions').hidden = false;
 }
 
-function addRosterPlayer(event) {
+async function addRosterPlayer(event) {
  event.preventDefault();
  const name = $('newNickname').value.trim();
- if (!name) return;
+ const file = $('newSelfie').files[0];
+ if (!name || !file) {
+  toast('Vpiši vzdevek in dodaj selfie.');
+  return;
+ }
  let records = [];
  try { records = readCompletedGames(); } catch(e) {}
  if (rosterOptions(records).some(existing=>nicknameKey(existing)===nicknameKey(name))) {
   toast('Ta vzdevek je že na seznamu.');
   return;
  }
+ const request = ++addPlayerRequest;
+ const submit = $('addPlayerForm').querySelector('button[type="submit"]');
+ submit.disabled = true;
  try {
-  localStorage.setItem(ROSTER_KEY, JSON.stringify([...roster.slice(3),name]));
- } catch(e) {
-  toast('Vzdevka ni bilo mogoče shraniti.');
-  return;
+  let photo;
+  try { photo = await encodeAvatar(file); }
+  catch(e) { if (request===addPlayerRequest) toast('Slike ni bilo mogoče odpreti. Poskusi z JPG ali PNG.'); return; }
+  if (request!==addPlayerRequest) return;
+  const key = AVATAR_PREFIX + nicknameKey(name);
+  try {
+   localStorage.setItem(key,photo);
+   try { localStorage.setItem(ROSTER_KEY, JSON.stringify([...roster.slice(3),name])); }
+   catch(e) { localStorage.removeItem(key); throw e; }
+  } catch(e) {
+   toast('Igralca ni bilo mogoče shraniti.');
+   return;
+  }
+  roster.push(name);
+  const count = Number($('playerCount').value);
+  const free = Array.from({length:count},(_,i)=>i).find(i=>!selectedPlayers[i]);
+  const slot = addPlayerSlot ?? free;
+  if (slot!=null && slot<count) selectedPlayers[slot] = name;
+  closeAddPlayer();
+  renderPlayerInputs();
+ } finally {
+  submit.disabled = false;
  }
- roster.push(name);
- const count = Number($('playerCount').value);
- const free = Array.from({length:count},(_,i)=>i).find(i=>!selectedPlayers[i]);
- const slot = addPlayerSlot ?? free;
- if (slot!=null && slot<count) selectedPlayers[slot] = name;
- closeAddPlayer();
- renderPlayerInputs();
+}
+
+async function updatePlayerAvatar(event) {
+ event.preventDefault();
+ const name = $('avatarPlayer').value;
+ const file = $('existingSelfie').files[0];
+ if (!name || !file) return;
+ const submit = $('editAvatarForm').querySelector('button[type="submit"]');
+ submit.disabled = true;
+ try {
+  const photo = await encodeAvatar(file);
+  localStorage.setItem(AVATAR_PREFIX + nicknameKey(name),photo);
+  $('existingSelfie').value = '';
+  renderPlayerInputs();
+  toast(`Profilna slika za ${name} je shranjena.`);
+ } catch(e) {
+  toast('Slike ni bilo mogoče shraniti. Preveri datoteko in prostor v brskalniku.');
+ } finally {
+  submit.disabled = false;
+ }
 }
 
 /* Pravila igre */
@@ -1126,7 +1229,8 @@ function showWinner() {
  recordCompletedGame(game);
  stopCamera();
  showScreen('finished');
- $('winnerName').textContent = game.winner;
+ $('winnerName').textContent = `Čestitke, ${game.winner}!`;
+ $('winnerAvatar').innerHTML = avatarMarkup(game.winner);
  showFinalStats();
 }
 
