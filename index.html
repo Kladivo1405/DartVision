@@ -285,7 +285,15 @@ body:has(.winner-dialog[open]){overflow:hidden}
     <div class="actions"><button type="submit">SHRANI SLIKO</button></div>
    </form>
   </details>
-  <div class="actions"><button onclick="startGame()">ZAČNI IGRO →</button><button class="secondary" onclick="openLab()">TESTNA SOBA</button></div>
+  <div class="actions"><button onclick="startGame()">ZAČNI IGRO →</button><button class="secondary" onclick="openLab()">TEST KAMERE</button></div>
+  <details id="privateTestRoom" class="profile-settings" hidden>
+   <summary>Testna soba</summary>
+   <p class="note">Testne igre uporabljajo izbrane igralce in pravila. Rezultati se ne shranijo.</p>
+   <div class="actions">
+    <button class="secondary" onclick="startGame(true)">TEST CELOTNE IGRE</button>
+    <button class="secondary" onclick="startGame(true,true)">TEST ZAKLJUČKA · 40 TOČK</button>
+   </div>
+  </details>
  </div>
  <div class="panel">
   <div class="grid">
@@ -300,6 +308,7 @@ body:has(.winner-dialog[open]){overflow:hidden}
 </section>
 
 <section id="game" class="screen">
+ <p class="note warning" id="testGameStatus" hidden>TESTNA IGRA · BREZ VPISA NA LESTVICO</p>
  <div class="tabs" id="gameTabs">
   <button class="tab active" data-tab="play" onclick="showTab('play')">IGRA</button>
   <button class="tab" data-tab="camera" onclick="showTab('camera')">KAMERA</button>
@@ -449,7 +458,7 @@ body:has(.winner-dialog[open]){overflow:hidden}
  <div class="actions" id="gameActions">
   <button class="secondary" id="podiumBtn" onclick="showWinner()" hidden>PRIKAŽI RAZVRSTITEV</button>
   <button class="secondary" onclick="backToSetup()">NOVA IGRA / NASTAVITVE</button>
-  <button class="secondary" onclick="saveGame(true)">SHRANI IGRO</button>
+  <button class="secondary" id="saveGameBtn" onclick="saveGame(true)">SHRANI IGRO</button>
  </div>
 </section>
 
@@ -511,6 +520,7 @@ body:has(.winner-dialog[open]){overflow:hidden}
 </main>
 <dialog id="winnerDialog" class="winner-dialog" aria-labelledby="winnerName" oncancel="event.preventDefault()">
  <div class="eyebrow">WINNER</div>
+ <p class="note warning" id="testWinnerStatus" hidden>TESTNA IGRA · BREZ VPISA NA LESTVICO</p>
  <h2 id="winnerName"></h2>
  <div id="winnerAvatar"></div>
  <ol class="winner-rows" id="winnerRows" start="2"></ol>
@@ -527,6 +537,8 @@ body:has(.winner-dialog[open]){overflow:hidden}
 
 const $ = id => document.getElementById(id);
 const SAVE_KEY = 'dartvision-save';
+const TEST_ACCESS_KEY = 'dartvision-test-room-enabled';
+let testAccess = false, regularGameBeforeTest = null;
 const RECORD_PREFIX = 'dartvision-completed-v1:';
 const ROSTER_KEY = 'dartvision-roster-v1';
 const AVATAR_PREFIX = 'dartvision-avatar-v1:';
@@ -872,8 +884,9 @@ function currentState() {
  return evaluate(game.players[game.current].score,game.throws,game.rule);
 }
 
-function startGame() {
- if (game && !game.winner && !confirm('Začnem novo tekmo in zamenjam shranjeno igro?')) return;
+function startGame(test = false, quick = false) {
+ if (test && !testAccess) return;
+ if (!test && game && !game.winner && !confirm('Začnem novo tekmo in zamenjam shranjeno igro?')) return;
  const start = Number($('startScore').value);
  const names = Array.from({length:Number($('playerCount').value)},(_,i) =>
   $('pname'+i).value.trim()
@@ -883,11 +896,12 @@ function startGame() {
   toast('Vsak igralec naj ima drug vzdevek.');
   return;
  }
- archiveSavedWinner();
+ if (test) regularGameBeforeTest = game;
+ else archiveSavedWinner();
  game = {
-  recordId: newRecordId(), startedAt: Date.now(),
+  test, recordId: newRecordId(), startedAt: Date.now(),
   version:4,start,rule:$('outRule').value,
-  players:names.map(name => ({name,score:start,darts:0,points:0,turns:0,history:[]})),
+  players:names.map(name => ({name,score:test && quick ? 40 : start,darts:0,points:0,turns:0,history:[]})),
   current:0,throws:[],history:[],winner:null,places:[],podiumPending:false
  };
  editIndex = null;
@@ -1016,6 +1030,8 @@ function dartsMarkup(editable) {
 function renderGame() {
  if (!game) return;
  $('podiumBtn').hidden = !game.places.length || game.winner!==null;
+ $('testGameStatus').hidden = !game.test;
+ $('saveGameBtn').hidden = !!game.test;
  const p = game.players[game.current], state = currentState();
  $('scoreboard').innerHTML = game.players.map((player,i) => {
   const active = i===game.current;
@@ -1119,7 +1135,7 @@ function readCompletedGames() {
 }
 
 function recordCompletedGame(finished) {
- if (!finished?.winner) return true;
+ if (!finished?.winner || finished.test) return true;
  const winner = finished.places?.[0] ?? finished.players.findIndex(player=>player.score===0);
  if (winner < 0) return true;
  try {
@@ -1342,6 +1358,7 @@ function showWinner() {
   showFinalStats();
  }
  $('winnerName').textContent = `Čestitke, ${winner.name}!`;
+ $('testWinnerStatus').hidden = !game.test;
  $('winnerAvatar').innerHTML = avatarMarkup(winner.name);
  const placed = game.places.slice(1).map(index=>game.players[index]);
  const remaining = game.players.filter(player=>player.score>0).sort((a,b)=>a.score-b.score);
@@ -1388,11 +1405,18 @@ function showFinalStats() {
 function backToSetup() {
  saveGame(false);
  stopCamera();
+ if (game?.test) {
+  game = regularGameBeforeTest;
+  regularGameBeforeTest = null;
+  editIndex = null;
+  $('winnerDialog').close();
+ }
  showScreen('setup');
  renderPlayerInputs();
 }
 
 function newGame() {
+ if (game?.test) { backToSetup(); return; }
  if (game?.winner) recordCompletedGame(game);
  stopCamera();
  game = null;
@@ -1404,7 +1428,7 @@ function newGame() {
 }
 
 function saveGame(show=false) {
- if (!game) return;
+ if (!game || game.test) return;
  try {
   localStorage.setItem(SAVE_KEY,JSON.stringify(game));
   $('resumeBtn').hidden = false;
@@ -1500,6 +1524,7 @@ function resumeGame() {
   }
   stopCamera();
   game=restored.g;
+  regularGameBeforeTest=null;
   editIndex=null;
   if (game.winner) showWinner();
   else {
@@ -2638,6 +2663,13 @@ $('labActual').addEventListener('change',()=>{
  $('labRecord').disabled=!$('labActual').value;
 });
 renderPlayerInputs();
+const testFragment = '#frc-testna-soba';
+try {
+ if (location.hash===testFragment) localStorage.setItem(TEST_ACCESS_KEY,'1');
+ testAccess = localStorage.getItem(TEST_ACCESS_KEY)==='1';
+} catch(e) { testAccess = location.hash===testFragment; }
+if (location.hash===testFragment) history.replaceState(null,'',location.pathname+location.search);
+$('privateTestRoom').hidden = !testAccess;
 try { $('resumeBtn').hidden=!localStorage.getItem(SAVE_KEY); } catch(e) {}
 requestAnimationFrame(animationLoop);
 </script>
