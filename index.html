@@ -201,6 +201,7 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 #winnerAvatar{margin:12px auto 0}
 .profile-settings{margin-top:14px}
 .profile-settings summary{cursor:pointer;color:var(--muted);padding:8px 0}
+.selfie-preview{width:min(100%,240px);aspect-ratio:1;object-fit:cover;border-radius:12px;background:#0f1511}
 </style>
 </head>
 <body>
@@ -248,14 +249,17 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
   <form id="addPlayerForm" hidden onsubmit="addRosterPlayer(event)">
    <div class="field">
     <label for="newNickname">NOV VZDEVEK</label>
-    <input id="newNickname" maxlength="18" required autocomplete="off">
+    <input id="newNickname" maxlength="18" required autocomplete="off" oninput="refreshSelfieForm()">
    </div>
    <div class="field">
-    <label for="newSelfie">SELFIE</label>
-    <input id="newSelfie" type="file" accept="image/*" capture="user" required>
+    <button class="secondary" type="button" id="openSelfieBtn" onclick="openSelfieCamera()">DODAJ SLIKO</button>
+    <video id="selfieVideo" class="selfie-preview" autoplay muted playsinline hidden></video>
+    <img id="selfiePhoto" class="selfie-preview" alt="Posneti selfie" hidden>
+    <button type="button" id="takeSelfieBtn" onclick="takeSelfie()" disabled hidden>POSNEMI SELFIE</button>
+    <p id="selfieHint" class="note" role="status">Za novega igralca posnemi selfie.</p>
    </div>
    <div class="actions">
-    <button type="submit">SHRANI IGRALCA</button>
+    <button id="savePlayerBtn" type="submit" disabled>SHRANI IGRALCA</button>
     <button class="secondary" type="button" onclick="closeAddPlayer()">PREKLIČI</button>
    </div>
   </form>
@@ -510,7 +514,7 @@ const RULE_NAMES = {double:'Double Out',single:'Single Out',master:'Master Out'}
 const selectedPlayers = ['Frč','Kiko'];
 let roster = loadRoster();
 let addPlayerSlot = null;
-let addPlayerRequest = 0;
+let selfieRequest = 0, selfieStream = null, capturedSelfie = null;
 let padMode = 'S', leaderboardReturn = 'setup';
 let game = null, editIndex = null, toastTimer = null;
 let storageWarningShown = false;
@@ -529,6 +533,7 @@ function toast(message) {
 }
 
 function showScreen(id) {
+ if (id!=='setup' && !$('addPlayerForm').hidden) closeAddPlayer();
  document.querySelectorAll('.screen').forEach(el =>
   el.classList.toggle('active', el.id === id)
  );
@@ -584,17 +589,93 @@ async function encodeAvatar(file) {
   const image = new Image();
   image.src = url;
   await image.decode();
-  const side = Math.min(image.naturalWidth,image.naturalHeight);
-  if (!side) throw Error('Fotografija ni veljavna.');
-  const size = Math.min(side,384);
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = size;
-  const ctx = canvas.getContext('2d',{alpha:false});
-  ctx.drawImage(image,(image.naturalWidth-side)/2,(image.naturalHeight-side)/2,side,side,0,0,size,size);
-  return canvas.toDataURL('image/jpeg',.82);
+  return avatarImageData(image,image.naturalWidth,image.naturalHeight);
  } finally {
   URL.revokeObjectURL(url);
  }
+}
+
+function avatarImageData(source,width,height) {
+ const side = Math.min(width,height);
+ if (!side) throw Error('Fotografija ni veljavna.');
+ const size = Math.min(side,384);
+ const canvas = document.createElement('canvas');
+ canvas.width = canvas.height = size;
+ const ctx = canvas.getContext('2d',{alpha:false});
+ ctx.drawImage(source,(width-side)/2,(height-side)/2,side,side,0,0,size,size);
+ return canvas.toDataURL('image/jpeg',.82);
+}
+
+function refreshSelfieForm() {
+ $('savePlayerBtn').disabled = !$('newNickname').value.trim() || !capturedSelfie || $('openSelfieBtn').disabled;
+}
+
+function stopSelfieCamera() {
+ selfieRequest++;
+ if (selfieStream) selfieStream.getTracks().forEach(track=>track.stop());
+ selfieStream = null;
+ const video = $('selfieVideo');
+ video.srcObject = null;
+ video.hidden = true;
+ $('takeSelfieBtn').hidden = true;
+ $('takeSelfieBtn').disabled = true;
+ $('openSelfieBtn').disabled = false;
+ refreshSelfieForm();
+}
+
+async function openSelfieCamera() {
+ if ($('addPlayerForm').hidden || $('openSelfieBtn').disabled) return;
+ const hint = $('selfieHint');
+ if (!navigator.mediaDevices?.getUserMedia) {
+  hint.textContent = 'Kamera ni na voljo. Odpri DartVision prek HTTPS v brskalniku s podporo kamere.';
+  return;
+ }
+ const request = ++selfieRequest;
+ $('openSelfieBtn').disabled = true;
+ refreshSelfieForm();
+ hint.textContent = 'Odpiram sprednjo kamero …';
+ try {
+  const stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:{exact:'user'}},audio:false});
+  if (request!==selfieRequest) {
+   stream.getTracks().forEach(track=>track.stop());
+   return;
+  }
+  selfieStream = stream;
+  const video = $('selfieVideo');
+  video.srcObject = stream;
+  video.hidden = false;
+  $('selfiePhoto').hidden = true;
+  stream.getVideoTracks().forEach(track=>track.addEventListener('ended',()=>{
+   if (request!==selfieRequest) return;
+   stopSelfieCamera();
+   $('selfiePhoto').hidden = !capturedSelfie;
+   hint.textContent = 'Kamera se je ustavila. Odpri jo znova.';
+  },{once:true}));
+  await video.play();
+  if (request!==selfieRequest) return;
+  $('takeSelfieBtn').hidden = false;
+  $('takeSelfieBtn').disabled = false;
+  hint.textContent = 'Poglej v sprednjo kamero in pritisni Posnemi selfie.';
+ } catch(e) {
+  if (request!==selfieRequest) return;
+  stopSelfieCamera();
+  $('selfiePhoto').hidden = !capturedSelfie;
+  hint.textContent = e.name==='NotAllowedError' ? 'Dovoli dostop do kamere in poskusi znova.' :
+   'Sprednje kamere ni bilo mogoče odpreti. Preveri, ali jo uporablja druga aplikacija.';
+ }
+}
+
+function takeSelfie() {
+ const video = $('selfieVideo');
+ if (!selfieStream || video.readyState<2 || !video.videoWidth || !video.videoHeight) return;
+ try { capturedSelfie = avatarImageData(video,video.videoWidth,video.videoHeight); }
+ catch(e) { $('selfieHint').textContent = 'Selfija ni bilo mogoče posneti. Poskusi znova.'; return; }
+ stopSelfieCamera();
+ const preview = $('selfiePhoto');
+ preview.src = capturedSelfie;
+ preview.hidden = false;
+ $('openSelfieBtn').textContent = 'POSNEMI ZNOVA';
+ $('selfieHint').textContent = 'Selfie je pripravljen.';
 }
 
 function renderPlayerInputs() {
@@ -627,26 +708,31 @@ function chooseRosterPlayer(index, select) {
 }
 
 function openAddPlayer(slot = null) {
- addPlayerRequest++;
  addPlayerSlot = slot;
  $('addPlayerActions').hidden = true;
  $('addPlayerForm').hidden = false;
+ refreshSelfieForm();
  $('newNickname').focus();
 }
 
 function closeAddPlayer() {
- addPlayerRequest++;
+ capturedSelfie = null;
+ stopSelfieCamera();
  addPlayerSlot = null;
  $('addPlayerForm').reset();
+ $('selfiePhoto').hidden = true;
+ $('selfiePhoto').removeAttribute('src');
+ $('openSelfieBtn').textContent = 'DODAJ SLIKO';
+ $('selfieHint').textContent = 'Za novega igralca posnemi selfie.';
  $('addPlayerForm').hidden = true;
  $('addPlayerActions').hidden = false;
 }
 
-async function addRosterPlayer(event) {
+function addRosterPlayer(event) {
  event.preventDefault();
  const name = $('newNickname').value.trim();
- const file = $('newSelfie').files[0];
- if (!name || !file) {
+ const photo = capturedSelfie;
+ if (!name || !photo || $('openSelfieBtn').disabled) {
   toast('Vpiši vzdevek in dodaj selfie.');
   return;
  }
@@ -656,33 +742,22 @@ async function addRosterPlayer(event) {
   toast('Ta vzdevek je že na seznamu.');
   return;
  }
- const request = ++addPlayerRequest;
- const submit = $('addPlayerForm').querySelector('button[type="submit"]');
- submit.disabled = true;
+ const key = AVATAR_PREFIX + nicknameKey(name);
  try {
-  let photo;
-  try { photo = await encodeAvatar(file); }
-  catch(e) { if (request===addPlayerRequest) toast('Slike ni bilo mogoče odpreti. Poskusi z JPG ali PNG.'); return; }
-  if (request!==addPlayerRequest) return;
-  const key = AVATAR_PREFIX + nicknameKey(name);
-  try {
-   localStorage.setItem(key,photo);
-   try { localStorage.setItem(ROSTER_KEY, JSON.stringify([...roster.slice(3),name])); }
-   catch(e) { localStorage.removeItem(key); throw e; }
-  } catch(e) {
-   toast('Igralca ni bilo mogoče shraniti.');
-   return;
-  }
-  roster.push(name);
-  const count = Number($('playerCount').value);
-  const free = Array.from({length:count},(_,i)=>i).find(i=>!selectedPlayers[i]);
-  const slot = addPlayerSlot ?? free;
-  if (slot!=null && slot<count) selectedPlayers[slot] = name;
-  closeAddPlayer();
-  renderPlayerInputs();
- } finally {
-  submit.disabled = false;
+  localStorage.setItem(key,photo);
+  try { localStorage.setItem(ROSTER_KEY, JSON.stringify([...roster.slice(3),name])); }
+  catch(e) { localStorage.removeItem(key); throw e; }
+ } catch(e) {
+  toast('Igralca ni bilo mogoče shraniti.');
+  return;
  }
+ roster.push(name);
+ const count = Number($('playerCount').value);
+ const free = Array.from({length:count},(_,i)=>i).find(i=>!selectedPlayers[i]);
+ const slot = addPlayerSlot ?? free;
+ if (slot!=null && slot<count) selectedPlayers[slot] = name;
+ closeAddPlayer();
+ renderPlayerInputs();
 }
 
 async function updatePlayerAvatar(event) {
@@ -2458,7 +2533,15 @@ function animationLoop(time) {
  requestAnimationFrame(animationLoop);
 }
 
-document.addEventListener('visibilitychange',resetStability);
+document.addEventListener('visibilitychange',()=>{
+ resetStability();
+ if (document.hidden && selfieStream) {
+  stopSelfieCamera();
+  $('selfiePhoto').hidden = !capturedSelfie;
+  $('selfieHint').textContent = 'Kamera je zaprta. Za selfie jo odpri znova.';
+ }
+});
+window.addEventListener('pagehide',stopSelfieCamera);
 
 $('labEmptyFile').addEventListener('change',event=>loadLabPhoto(event,true));
 $('labDartFile').addEventListener('change',event=>loadLabPhoto(event,false));
