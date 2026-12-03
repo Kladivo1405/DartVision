@@ -202,6 +202,14 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 .profile-settings{margin-top:14px}
 .profile-settings summary{cursor:pointer;color:var(--muted);padding:8px 0}
 .selfie-preview{width:min(100%,240px);aspect-ratio:1;object-fit:cover;border-radius:12px;background:#0f1511}
+.winner-dialog{width:min(92vw,480px);max-height:90dvh;overflow:auto;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:20px;text-align:center}
+.winner-dialog::backdrop{background:#000b}
+.winner-rows{list-style:none;padding:0;margin:16px 0 0;text-align:left}
+.winner-rows li{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--line)}
+.winner-rows .profile-avatar{width:30px;height:30px}
+.winner-rows .placement-detail{margin-left:auto;text-align:right}
+.winner-rows b{overflow-wrap:anywhere;min-width:0}
+body:has(.winner-dialog[open]){overflow:hidden}
 </style>
 </head>
 <body>
@@ -439,6 +447,7 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
   <div class="panel"><h2>Zadnje poteze</h2><div id="historyContent"></div></div>
  </div>
  <div class="actions" id="gameActions">
+  <button class="secondary" id="podiumBtn" onclick="showWinner()" hidden>PRIKAŽI RAZVRSTITEV</button>
   <button class="secondary" onclick="backToSetup()">NOVA IGRA / NASTAVITVE</button>
   <button class="secondary" onclick="saveGame(true)">SHRANI IGRO</button>
  </div>
@@ -446,8 +455,8 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 
 <section id="finished" class="screen">
  <div class="panel" style="text-align:center">
-  <div class="eyebrow">ZMAGOVALEC</div><h1 id="winnerName"></h1>
-  <div id="winnerAvatar"></div>
+  <h1>Razvrstitev</h1>
+  <button onclick="showWinner()">PRIKAŽI ZMAGOVALCA</button>
   <div class="actions">
    <button onclick="backToSetup()">OK</button>
    <button class="secondary" onclick="newGame()">NOVA IGRA</button>
@@ -500,6 +509,17 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
  </div>
 </section>
 </main>
+<dialog id="winnerDialog" class="winner-dialog" aria-labelledby="winnerName" oncancel="event.preventDefault()">
+ <div class="eyebrow">WINNER</div>
+ <h2 id="winnerName"></h2>
+ <div id="winnerAvatar"></div>
+ <ol class="winner-rows" id="winnerRows" start="2"></ol>
+ <p class="note" id="winnerNote" hidden>Trenutni vrstni red igralcev, ki še igrajo, je po preostalih točkah.</p>
+ <div class="actions">
+  <button id="continuePlacesBtn" onclick="continuePlaces()">NADALJUJ</button>
+  <button class="secondary" onclick="finishPlaces()">KONČAJ IGRO</button>
+ </div>
+</dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -868,7 +888,7 @@ function startGame() {
   recordId: newRecordId(), startedAt: Date.now(),
   version:4,start,rule:$('outRule').value,
   players:names.map(name => ({name,score:start,darts:0,points:0,turns:0,history:[]})),
-  current:0,throws:[],history:[],winner:null
+  current:0,throws:[],history:[],winner:null,places:[],podiumPending:false
  };
  editIndex = null;
  padMode = 'S';
@@ -879,7 +899,7 @@ function startGame() {
 }
 
 function addDart(n,m) {
- if (!game || game.winner) return false;
+ if (!game || game.winner || game.podiumPending || $('winnerDialog').open) return false;
  let d;
  try { d = dart(n,m); } catch(e) { toast(e.message); return false; }
 
@@ -928,7 +948,7 @@ function clearTurn() {
 }
 
 function confirmTurn() {
- if (!game || game.winner || !game.throws.length) return;
+ if (!game || game.winner || game.podiumPending || $('winnerDialog').open || !game.throws.length) return;
  if (pending) {
   toast('Najprej dodaj ali zavrni odprti predlog kamere.');
   return;
@@ -955,13 +975,17 @@ function confirmTurn() {
  waitingForEmpty = true;
 
  if (state.win) {
-  game.winner = p.name;
-  game.finishedAt = Date.now();
+  game.places.push(game.current);
+  game.finishedAt ??= Date.now();
+  game.podiumPending = true;
+  if (game.places.length===game.players.length) {
+   game.winner = game.players[game.places[0]].name;
+  }
   saveGame(false);
   showWinner();
   return;
  }
- game.current = (game.current+1) % game.players.length;
+ advanceUnplacedPlayer();
  padMode = 'S';
  renderGame();
  setDetectionMessage(
@@ -969,6 +993,12 @@ function confirmTurn() {
   'Pred naslednjim igralcem shrani novo sliko prazne tarče.'
  );
  toast(state.bust ? 'BUST! Rezultat ostane enak.' : 'Rezultat potrjen.');
+}
+
+function advanceUnplacedPlayer() {
+ do {
+  game.current = (game.current+1) % game.players.length;
+ } while (game.players[game.current].score===0);
 }
 
 function dartsMarkup(editable) {
@@ -985,6 +1015,7 @@ function dartsMarkup(editable) {
 
 function renderGame() {
  if (!game) return;
+ $('podiumBtn').hidden = !game.places.length || game.winner!==null;
  const p = game.players[game.current], state = currentState();
  $('scoreboard').innerHTML = game.players.map((player,i) => {
   const active = i===game.current;
@@ -997,7 +1028,7 @@ function renderGame() {
    <div class="mini">Povp. ${average} / 3
     <span class="player-counts">${player.turns} potez · ${player.darts} puščic</span>
    </div>
-   ${active?'<div class="tag">● NA VRSTI</div>':''}
+   ${player.score===0?`<div class="tag">${game.places.indexOf(i)+1}. MESTO</div>`:active?'<div class="tag">● NA VRSTI</div>':''}
   </div>`;
  }).join('');
  $('turnLabel').textContent = `IGRALEC ${game.current+1} / ${game.players.length}`;
@@ -1088,8 +1119,9 @@ function readCompletedGames() {
 }
 
 function recordCompletedGame(finished) {
- const winner = finished?.players.findIndex(player=>player.score===0);
- if (winner == null || winner < 0) return true;
+ if (!finished?.winner) return true;
+ const winner = finished.places?.[0] ?? finished.players.findIndex(player=>player.score===0);
+ if (winner < 0) return true;
  try {
   if (!finished.recordId) {
    finished.recordId = newRecordId();
@@ -1103,7 +1135,7 @@ function recordCompletedGame(finished) {
   const record = {
    id:finished.recordId, start:finished.start, rule:finished.rule,
    recordedAt:Date.now(),
-   seconds, winner,
+   seconds, winner, places:[...(finished.places || [winner])],
    players:finished.players.map(({name,darts,turns,points})=>({name,darts,turns,points}))
   };
   localStorage.setItem(key, JSON.stringify(record));
@@ -1301,12 +1333,52 @@ function renderStats() {
 }
 
 function showWinner() {
- recordCompletedGame(game);
+ const winner = game?.players[game.places[0]];
+ if (!winner) return;
  stopCamera();
- showScreen('finished');
- $('winnerName').textContent = `Čestitke, ${game.winner}!`;
- $('winnerAvatar').innerHTML = avatarMarkup(game.winner);
- showFinalStats();
+ if (game.winner) {
+  recordCompletedGame(game);
+  showScreen('finished');
+  showFinalStats();
+ }
+ $('winnerName').textContent = `Čestitke, ${winner.name}!`;
+ $('winnerAvatar').innerHTML = avatarMarkup(winner.name);
+ const placed = game.places.slice(1).map(index=>game.players[index]);
+ const remaining = game.players.filter(player=>player.score>0).sort((a,b)=>a.score-b.score);
+ $('winnerRows').innerHTML = [...placed,...remaining].map((player,i)=>
+  `<li><strong>${i+2}.</strong>${avatarMarkup(player.name)}<b>${esc(player.name)}</b>
+   <span class="note placement-detail">${player.score===0?'Uvrščen':`${player.score} točk ostane`}</span></li>`
+ ).join('');
+ $('winnerNote').hidden = !remaining.length;
+ $('winnerNote').textContent = game.winner ?
+  'Igralci brez zaključka so razvrščeni po preostalih točkah.' :
+  'Trenutni vrstni red igralcev, ki še igrajo, je po preostalih točkah.';
+ $('continuePlacesBtn').hidden = !!game.winner || !remaining.length;
+ const dialog = $('winnerDialog');
+ if (!dialog.open) dialog.showModal();
+}
+
+function continuePlaces() {
+ if (!game || game.winner || game.places.length>=game.players.length) return;
+ if (game.podiumPending) advanceUnplacedPlayer();
+ game.podiumPending = false;
+ padMode = 'S';
+ $('winnerDialog').close();
+ showScreen('game');
+ showTab('play');
+ renderGame();
+}
+
+function finishPlaces() {
+ if (!game?.places.length) return;
+ game.winner = game.players[game.places[0]].name;
+ game.podiumPending = false;
+ game.throws = [];
+ editIndex = null;
+ saveGame(false);
+ recordCompletedGame(game);
+ $('winnerDialog').close();
+ backToSetup();
 }
 
 function showFinalStats() {
@@ -1402,8 +1474,17 @@ function restoreGame(raw) {
  g.throws = g.throws.slice(0,
   evaluate(g.players[g.current].score,g.throws,g.rule).count
  );
- const winner = g.players.find(p=>p.score===0);
- g.winner = winner ? winner.name : null;
+ const finished = g.players.map((p,i)=>p.score===0 ? i : -1).filter(i=>i>=0);
+ if (Array.isArray(g.places)) {
+  g.places = [...new Set(g.places.filter(i=>finished.includes(i))),...finished.filter(i=>!g.places.includes(i))];
+  g.podiumPending = !!g.podiumPending && !!g.places.length && !g.winner;
+  g.winner = (g.winner || finished.length===g.players.length) && finished.length ?
+   g.players[g.places[0]].name : null;
+ } else {
+  g.places = finished;
+  g.winner = finished.length ? g.players[finished[0]].name : null;
+  g.podiumPending = false;
+ }
  g.version = 4;
  return {g,oldVersion};
 }
@@ -1421,7 +1502,12 @@ function resumeGame() {
   game=restored.g;
   editIndex=null;
   if (game.winner) showWinner();
-  else { showScreen('game'); showTab('play'); renderGame(); }
+  else {
+   showScreen('game');
+   showTab('play');
+   renderGame();
+   if (game.podiumPending) showWinner();
+  }
   if (restored.oldVersion)
    toast('Stara igra je preračunana s popravljenimi pravili. Izvirna kopija je ohranjena.');
  } catch(e) {
@@ -2217,7 +2303,7 @@ function canObserve(notify=false) {
  if (!stream && !labPhoto) message='Najprej vklopi kamero ali naloži sliko.';
  else if (!calibration || calibrationPoints!==null) message='Najprej dokončaj kalibracijo.';
  else if (!baseline || waitingForEmpty) message='Najprej shrani prazno tarčo.';
- else if (!labMode && (!game || game.winner)) message='Najprej začni igro.';
+ else if (!labMode && (!game || game.winner || game.podiumPending || $('winnerDialog').open)) message='Najprej začni ali nadaljuj igro.';
  else if (pending) message='Najprej preveri odprti predlog.';
  else if (!labMode && (game.throws.length>=3 || currentState().terminal))
   message='Preveri in potrdi trenutno potezo.';
