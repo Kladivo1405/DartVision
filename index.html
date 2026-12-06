@@ -500,6 +500,7 @@ body:has(.winner-dialog[open]){overflow:hidden}
    <input id="leaderSearch" type="search" placeholder="Vzdevek" oninput="renderLeaderboard()">
   </div>
   <div id="leaderOverview" aria-live="polite"></div>
+  <p class="note" id="historicalNote" hidden>Povprečja vključujejo zaokrožene zgodovinske podatke. Medsebojni izidi vključujejo posamezne zabeležene igre.</p>
  </div>
  <div class="panel">
   <h2>Podrobne lestvice</h2>
@@ -1344,16 +1345,50 @@ function archiveSavedWinner() {
  }
 }
 
-function summarizePlayers(records) {
+function summarizePlayers(records, format = '') {
  const players = new Map();
+ function summaryFor(name) {
+  const key = nicknameKey(name);
+  if (!players.has(key)) players.set(key,{
+   name:key==='frč'?'Frč':name, wins:0, losses:0, games:0, darts:0, turns:0,
+   points:0, peak:null, best:new Map(), historical:false
+  });
+  return players.get(key);
+ }
+ function mergeBest(summary,start,rule,turns,darts,seconds) {
+  const key = `${start} ${rule}`;
+  const prior = summary.best.get(key);
+  summary.best.set(key, {
+   start,rule,
+   turns:Math.min(prior?.turns ?? Infinity,turns),
+   darts:Math.min(prior?.darts ?? Infinity,darts),
+   seconds:seconds==null ? prior?.seconds ?? null : Math.min(prior?.seconds ?? Infinity,seconds)
+  });
+ }
  for (const record of [...records].sort((a,b)=>a.recordedAt-b.recordedAt)) {
+  if (Array.isArray(record.historicalSummary)) {
+   for (const player of record.historicalSummary) {
+    const best = player.best;
+    const bestFormat = `${best.start} ${best.rule}`;
+    if (format && format!==bestFormat) continue;
+    const summary = summaryFor(player.name);
+    summary.historical = true;
+    if (!format) {
+     summary.wins += player.wins;
+     summary.losses += player.losses;
+     summary.games += player.wins + player.losses;
+     summary.turns += player.turns;
+     summary.darts += player.darts;
+     summary.points += player.average*player.darts/3;
+     summary.peak = Math.max(summary.peak ?? 0, player.peak);
+    }
+    mergeBest(summary,best.start,best.rule,best.turns,best.darts,best.seconds);
+   }
+   continue;
+  }
+  if (format && `${record.start} ${record.rule}`!==format) continue;
   record.players.forEach((player,i)=>{
-   const key = nicknameKey(player.name);
-   const summary = players.get(key) ?? {
-    name:player.name, wins:0, losses:0, games:0, darts:0, turns:0, points:0, peak:null, best:new Map()
-   };
-   players.set(key,summary);
-   summary.name = key==='frč' ? 'Frč' : player.name;
+   const summary = summaryFor(player.name);
    summary.games++;
    summary.darts += player.darts;
    summary.turns += player.turns;
@@ -1361,12 +1396,7 @@ function summarizePlayers(records) {
    if (player.darts) summary.peak = Math.max(summary.peak ?? 0,player.points*3/player.darts);
    if (i!==record.winner) { summary.losses++; return; }
    summary.wins++;
-   const format = `${record.start} ${record.rule}`;
-   const best = summary.best.get(format) ?? {start:record.start,rule:record.rule,turns:Infinity,darts:Infinity,seconds:null};
-   best.turns = Math.min(best.turns,player.turns);
-   best.darts = Math.min(best.darts,player.darts);
-   if (record.seconds!==null) best.seconds = best.seconds===null ? record.seconds : Math.min(best.seconds,record.seconds);
-   summary.best.set(format,best);
+   mergeBest(summary,record.start,record.rule,player.turns,player.darts,record.seconds);
   });
  }
  return [...players.values()].sort((a,b)=>
@@ -1463,6 +1493,7 @@ function renderLeaderboard() {
   const records = readCompletedGames();
   const overall = summarizePlayers(records);
   renderLeaderboardOverview(overall, query);
+  $('historicalNote').hidden = !records.some(record=>Array.isArray(record.historicalSummary));
   const metric = $('leaderMetric').value;
   const bestMetric = ['turns','darts','time'].includes(metric);
   const formats = [301,501,701].flatMap(start=>
@@ -1470,9 +1501,10 @@ function renderLeaderboard() {
   const filter = $('leaderFormat');
   setSelectOptions(filter, bestMetric ? formats : [['','Vsi formati'],...formats], bestMetric?'501 double':'');
   const format = filter.value;
-  const players = format ? summarizePlayers(records.filter(record=>`${record.start} ${record.rule}`===format)) : overall;
+  const players = format ? summarizePlayers(records,format) : overall;
   const highlight = (key,text) => key===metric ? `<strong class="ranked-stat">${text}</strong>` : text;
   const value = p => {
+   if (!bestMetric && !p.games) return null;
    if (metric==='wins') return p.wins;
    if (metric==='ratio') return p.wins/p.games*100;
    if (metric==='average') return p.darts ? p.points*3/p.darts : null;
@@ -1488,9 +1520,10 @@ function renderLeaderboard() {
    'Povprečje je preračunano na tri puščice. Delež zmag temelji na končanih igrah.';
   out.innerHTML = rows.map(({p,rank})=>`<article class="player-record">
    <h3>${rank+1}. ${esc(p.name)}</h3>
-   <div>${highlight('wins',`${p.wins} zmag`)} · ${p.losses} porazov · ${highlight('ratio',`${statNumber(p.wins/p.games*100)} % zmag`)}</div>
+   ${p.games?`<div>${highlight('wins',`${p.wins} zmag`)} · ${p.losses} porazov · ${highlight('ratio',`${statNumber(p.wins/p.games*100)} % zmag`)}</div>
    <div>${p.games} iger · ${p.turns} potez · ${p.darts} puščic</div>
-   <div>Povprečje ${highlight('average',statNumber(p.darts?p.points*3/p.darts:null))} · najboljša igra ${highlight('peak',statNumber(p.peak))} točk / 3 puščice</div>
+   <div>Povprečje ${highlight('average',statNumber(p.darts?p.points*3/p.darts:null))} · najboljša igra ${highlight('peak',statNumber(p.peak))} točk / 3 puščice</div>`:''}
+   ${p.historical?'<p class="note">Vključuje zgodovinski povzetek.</p>':''}
    ${[...p.best.values()].sort((a,b)=>a.start-b.start || a.rule.localeCompare(b.rule)).map(best=>
     `<div class="record-best">${best.start} · ${RULE_NAMES[best.rule]} · najmanj ${highlight('turns',`${best.turns} potez`)} / ${highlight('darts',`${best.darts} puščic`)}${best.seconds===null?'':` · najhitreje ${highlight('time',formatElapsed(best.seconds))}`}</div>`).join('')}
   </article>`).join('') || (ranked.length?'Za ta vzdevek ni zadetkov.':'Za to lestvico še ni rezultatov.');
