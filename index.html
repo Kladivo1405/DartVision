@@ -1088,7 +1088,7 @@ function renderPad(locked) {
  }
  const buttons = darts => darts.map(d =>
   `<button ${locked?'disabled':''} class="${d.n===25?'bull':d.m==='S'?'':'mult'}"
-   onclick="addDart(${d.n},'${d.m}')">${esc(d.label)}</button>`).join('');
+   onclick="addDart(${d.n},'${d.m}')">${d.m==='MISS'?'Deblo':esc(d.label)}</button>`).join('');
  $('scorePad').innerHTML = buttons(Array.from({length:20},(_,i)=>dart(i+1,padMode)));
  $('specialPad').innerHTML = buttons([dart(0,'MISS'), dart(25,'S'), dart(25,'D')]);
 }
