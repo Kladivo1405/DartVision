@@ -285,6 +285,22 @@ body:has(.winner-dialog[open]){overflow:hidden}
     <div class="actions"><button type="submit">SHRANI SLIKO</button></div>
    </form>
   </details>
+  <details class="profile-settings" id="groupPanel">
+   <summary>Skupna shramba</summary>
+   <form onsubmit="joinGroup(event)">
+    <div class="field"><label for="groupCode">KODA SKUPINE</label>
+     <input id="groupCode" type="password" maxlength="32" autocomplete="off"></div>
+    <div class="actions"><button id="joinGroupBtn" type="submit">POVEŽI SKUPINO</button></div>
+   </form>
+   <p id="groupStatus" class="note" role="status">Skupina ni povezana. Podatki se shranjujejo v tem brskalniku.</p>
+   <div id="groupDetails" hidden>
+    <p class="note">Nove profilne slike in končani rezultati se delijo s skupino. Stare lahko preneseš s spodnjim gumbom.</p>
+    <div class="actions">
+     <button class="secondary" onclick="importLocalIntoGroup()">DELI LOKALNE PODATKE</button>
+     <button class="secondary" onclick="leaveGroup()">ODKLOPI SKUPINO</button>
+    </div>
+   </div>
+  </details>
   <div class="actions"><button onclick="startGame()">ZAČNI IGRO →</button><button class="secondary" onclick="openLab()">TEST KAMERE</button></div>
   <details id="privateTestRoom" class="profile-settings" hidden>
    <summary>Testna soba</summary>
@@ -478,7 +494,7 @@ body:has(.winner-dialog[open]){overflow:hidden}
  <div class="panel">
   <div class="actions" style="margin:0 0 16px"><button class="secondary" onclick="closeLeaderboard()">NAZAJ</button></div>
   <h1>Skupna lestvica</h1>
-  <p class="note">Končane igre v tem brskalniku. Uporabljaj isti vzdevek za skupno statistiko.</p>
+  <p class="note" id="leaderScope">Končane igre v tem brskalniku. Uporabljaj isti vzdevek za skupno statistiko.</p>
   <div class="field">
    <label for="leaderSearch">POIŠČI VZDEVEK</label>
    <input id="leaderSearch" type="search" placeholder="Vzdevek" oninput="renderLeaderboard()">
@@ -532,6 +548,7 @@ body:has(.winner-dialog[open]){overflow:hidden}
 </dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+<script src="dartvision-shared.js"></script>
 <script>
 'use strict';
 
@@ -550,6 +567,152 @@ let selfieRequest = 0, selfieStream = null, capturedSelfie = null;
 let padMode = 'S', leaderboardReturn = 'setup';
 let game = null, editIndex = null, toastTimer = null;
 let storageWarningShown = false;
+
+const SHARED_CODE_KEY = 'dartvision-group-code-v1';
+const GROUP_PATTERN = /^[a-f0-9]{32}$/;
+let sharedCode = '';
+let sharedProfiles = new Map(), sharedResults = new Map();
+let syncingGroup = false, groupRefreshPending = false;
+let sharedOutbox = {profiles:{},results:{}};
+
+function groupStatus(message) {
+ $('groupStatus').textContent = message;
+ $('groupDetails').hidden = !sharedCode;
+}
+
+function readGroupOutbox(code) {
+ try {
+  const box = JSON.parse(localStorage.getItem('dartvision-outbox-v1:'+code));
+  if (box?.profiles && box?.results) return box;
+ } catch(e) {}
+ return {profiles:{},results:{}};
+}
+
+function persistGroupOutbox() {
+ try { localStorage.setItem('dartvision-outbox-v1:'+sharedCode,JSON.stringify(sharedOutbox)); }
+ catch(e) { groupStatus('Čakalne vrste ni bilo mogoče shraniti. Lokalni podatki so še vedno na telefonu.'); }
+}
+
+async function groupApi(code, profiles = [], results = []) {
+ const response = await fetch(SHARED_API, {
+  method:'POST',
+  headers:{apikey:SHARED_API_KEY,'Content-Type':'application/json'},
+  body:JSON.stringify({room_code:code,profiles,results}),
+  signal:AbortSignal.timeout(12000)
+ });
+ if (response.status===401 || response.status===403) throw Error('Koda skupine ni veljavna.');
+ if (!response.ok) throw Error('Sinhronizacija trenutno ni dosegljiva.');
+ return response.json();
+}
+
+function applyGroupSnapshot(snapshot) {
+ sharedProfiles = new Map(snapshot.profiles.map(p=>[p.key,p]));
+ sharedResults = new Map(snapshot.results.map(r=>[r.id,r]));
+ if ($('setup').classList.contains('active')) renderPlayerInputs();
+ if ($('leaderboard').classList.contains('active')) renderLeaderboard();
+}
+
+async function joinGroup(event) {
+ event?.preventDefault();
+ const code = $('groupCode').value.trim().toLowerCase();
+ if (!GROUP_PATTERN.test(code)) { groupStatus('Vnesi veljavno kodo skupine.'); return; }
+ const submit = $('joinGroupBtn');
+ submit.disabled = true;
+ try {
+  const snapshot = await groupApi(code);
+  localStorage.setItem(SHARED_CODE_KEY,code);
+  sharedCode = code;
+  sharedOutbox = readGroupOutbox(code);
+  $('groupCode').value = '';
+  groupStatus('Povezano s skupno lestvico.');
+  applyGroupSnapshot(snapshot);
+  syncGroup();
+ } catch(e) { groupStatus(e.message || 'Povezava ni uspela.'); }
+ finally { submit.disabled = false; }
+}
+
+function leaveGroup() {
+ try { localStorage.removeItem(SHARED_CODE_KEY); }
+ catch(e) { groupStatus('Skupine ni bilo mogoče odklopiti.'); return; }
+ sharedCode = '';
+ sharedOutbox = {profiles:{},results:{}};
+ applyGroupSnapshot({profiles:[],results:[]});
+ groupStatus('Skupina ni povezana. Podatki se shranjujejo v tem brskalniku.');
+}
+
+function addToGroupOutbox(collection, id, value) {
+ if (!sharedCode) return;
+ Object.defineProperty(sharedOutbox[collection],id,{value,enumerable:true,configurable:true,writable:true});
+ persistGroupOutbox();
+ syncGroup();
+}
+
+function shareProfile(name, photo, replace = false) {
+ const key = nicknameKey(name);
+ addToGroupOutbox('profiles',key,{key,name,photo,replace});
+}
+
+async function syncGroup() {
+ if (!sharedCode) return;
+ if (syncingGroup) { groupRefreshPending = true; return; }
+ const code = sharedCode;
+ const box = sharedOutbox;
+ syncingGroup = true;
+ groupRefreshPending = false;
+ try {
+  let profiles, results;
+  do {
+   profiles = Object.entries(box.profiles).slice(0,10);
+   results = Object.entries(box.results).slice(0,50);
+   const snapshot = await groupApi(code,profiles.map(([,p])=>p),results.map(([,r])=>r));
+   if (code!==sharedCode || box!==sharedOutbox) return;
+   for (const [key,value] of profiles) if (box.profiles[key]===value) delete box.profiles[key];
+   for (const [key,value] of results) if (box.results[key]===value) delete box.results[key];
+   persistGroupOutbox();
+   applyGroupSnapshot(snapshot);
+  } while (Object.keys(box.profiles).length || Object.keys(box.results).length);
+  groupStatus('Skupna lestvica in slike so posodobljene.');
+ } catch(e) {
+  if (code===sharedCode) groupStatus(e.message || 'Sinhronizacija trenutno ni dosegljiva.');
+ } finally {
+  syncingGroup = false;
+  if (groupRefreshPending) syncGroup();
+ }
+}
+
+function importLocalIntoGroup() {
+ if (!sharedCode || !confirm('Deli lokalne profilne slike in končane rezultate z vsemi v skupini?')) return;
+ const records = readCompletedGames(true);
+ const names = new Map([...roster,...records.flatMap(r=>r.players.map(p=>p.name))]
+  .map(name=>[nicknameKey(name),name]));
+ for (const [key,name] of names) {
+  const photo = localStorage.getItem(AVATAR_PREFIX+key) || '';
+  if (photo) Object.defineProperty(sharedOutbox.profiles,key,{
+   value:{key,name,photo,replace:false},enumerable:true,configurable:true,writable:true
+  });
+ }
+ for (const record of records) Object.defineProperty(sharedOutbox.results,record.id,{value:record,enumerable:true,configurable:true,writable:true});
+ persistGroupOutbox();
+ syncGroup();
+}
+
+function initSharedGroup() {
+ const match = /^#skupina=([a-f0-9]{32})$/.exec(location.hash);
+ if (match) {
+  $('groupCode').value = match[1];
+  $('groupPanel').open = true;
+  history.replaceState(null,'',location.pathname+location.search);
+ }
+ try { sharedCode = localStorage.getItem(SHARED_CODE_KEY) || ''; } catch(e) {}
+ if (!GROUP_PATTERN.test(sharedCode)) sharedCode='';
+ if (sharedCode) {
+  sharedOutbox = readGroupOutbox(sharedCode);
+  groupStatus('Preverjam skupno shrambo …');
+  syncGroup();
+ }
+ window.addEventListener('focus',syncGroup);
+ window.addEventListener('online',syncGroup);
+}
 
 function esc(value) {
  return String(value).replace(/[&<>"']/g, c => ({
@@ -596,7 +759,7 @@ function loadRoster() {
 
 function rosterOptions(records = []) {
  const all = new Map();
- const names = [...roster, ...records.flatMap(record=>record.players.map(p=>p.name))];
+ const names = [...roster,...[...sharedProfiles.values()].map(p=>p.name), ...records.flatMap(record=>record.players.map(p=>p.name))];
  for (const name of names) {
   const key = nicknameKey(name);
   if (key && !all.has(key)) all.set(key,name);
@@ -606,7 +769,12 @@ function rosterOptions(records = []) {
 
 function avatarMarkup(name) {
  let photo;
- try { photo = localStorage.getItem(AVATAR_PREFIX + nicknameKey(name)); } catch(e) {}
+ const key = nicknameKey(name);
+ photo = sharedProfiles.get(key)?.photo;
+ try {
+  const local = localStorage.getItem(AVATAR_PREFIX+key);
+  if (!photo || Object.hasOwn(sharedOutbox.profiles,key)) photo = local || photo;
+ } catch(e) {}
  if (/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(photo)) {
   return `<img class="profile-avatar" src="${photo}" alt="">`;
  }
@@ -784,6 +952,7 @@ function addRosterPlayer(event) {
   return;
  }
  roster.push(name);
+ shareProfile(name,photo);
  const count = Number($('playerCount').value);
  const free = Array.from({length:count},(_,i)=>i).find(i=>!selectedPlayers[i]);
  const slot = addPlayerSlot ?? free;
@@ -802,6 +971,7 @@ async function updatePlayerAvatar(event) {
  try {
   const photo = await encodeAvatar(file);
   localStorage.setItem(AVATAR_PREFIX + nicknameKey(name),photo);
+  shareProfile(name,photo,true);
   $('existingSelfie').value = '';
   renderPlayerInputs();
   toast(`Profilna slika za ${name} je shranjena.`);
@@ -1123,7 +1293,8 @@ function newRecordId() {
  return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-function readCompletedGames() {
+function readCompletedGames(localOnly = false) {
+ if (sharedCode && !localOnly) return [...new Map([...sharedResults,...Object.entries(sharedOutbox.results)]).values()];
  const records = [];
  for (let i=0;i<localStorage.length;i++) {
   const key = localStorage.key(i);
@@ -1155,6 +1326,7 @@ function recordCompletedGame(finished) {
    players:finished.players.map(({name,darts,turns,points})=>({name,darts,turns,points}))
   };
   localStorage.setItem(key, JSON.stringify(record));
+  addToGroupOutbox('results',record.id,record);
   return true;
  } catch(e) {
   toast('Rezultata ni bilo mogoče shraniti na lestvico.');
@@ -1212,6 +1384,7 @@ function openLeaderboard() {
  archiveSavedWinner();
  renderLeaderboard();
  showScreen('leaderboard');
+ syncGroup();
  window.scrollTo(0,0);
 }
 
@@ -1284,6 +1457,8 @@ function renderLeaderboardOverview(players, query) {
 function renderLeaderboard() {
  const query = nicknameKey($('leaderSearch').value);
  const out = $('leaderRows');
+ $('leaderScope').textContent = sharedCode ? 'Končane igre skupine. Uporabljaj isti vzdevek za skupno statistiko.' :
+  'Končane igre v tem brskalniku. Uporabljaj isti vzdevek za skupno statistiko.';
  try {
   const records = readCompletedGames();
   const overall = summarizePlayers(records);
@@ -2670,6 +2845,7 @@ try {
 } catch(e) { testAccess = location.hash===testFragment; }
 if (location.hash===testFragment) history.replaceState(null,'',location.pathname+location.search);
 $('privateTestRoom').hidden = !testAccess;
+initSharedGroup();
 try { $('resumeBtn').hidden=!localStorage.getItem(SAVE_KEY); } catch(e) {}
 requestAnimationFrame(animationLoop);
 </script>
