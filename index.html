@@ -148,7 +148,7 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 .leader-overview th{color:var(--muted);font-size:12px}
 .leader-overview th:first-child,.leader-overview td:first-child{text-align:left;overflow-wrap:anywhere}
 .leader-overview th:not(:first-child),.leader-overview td:not(:first-child){white-space:nowrap}
-.leader-overview td:nth-child(2),.ranked-stat{color:var(--green);font-weight:900}
+.leader-overview td:nth-child(3),.ranked-stat{color:var(--green);font-weight:900}
 .player-counts{display:block}
 .record-summary{color:var(--green);font-weight:800;margin-bottom:5px}
 .record-best{color:var(--muted);font-size:13px;line-height:1.6}
@@ -210,6 +210,13 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 .winner-rows .placement-detail{margin-left:auto;text-align:right}
 .winner-rows b{overflow-wrap:anywhere;min-width:0}
 body:has(.winner-dialog[open]){overflow:hidden}
+.king-card{
+ text-align:center;margin:14px 0;padding:16px;border:1px solid #536a38;border-radius:16px;
+ background:radial-gradient(ellipse at top,#2a4127,#17201a 76%)
+}
+.king-card h2{color:var(--green);font-size:clamp(23px,6vw,32px);margin:2px 0 12px}
+.king-card .profile-avatar{width:128px;height:128px;font-size:42px;border:2px solid var(--green)}
+.king-name{font-size:clamp(22px,6vw,30px);font-weight:900;margin:8px 0 3px;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -495,6 +502,7 @@ body:has(.winner-dialog[open]){overflow:hidden}
   <div class="actions" style="margin:0 0 16px"><button class="secondary" onclick="closeLeaderboard()">NAZAJ</button></div>
   <h1>Skupna lestvica</h1>
   <p class="note" id="leaderScope">Končane igre v tem brskalniku. Uporabljaj isti vzdevek za skupno statistiko.</p>
+  <div id="kingPikada" hidden></div>
   <div class="field">
    <label for="leaderSearch">POIŠČI VZDEVEK</label>
    <input id="leaderSearch" type="search" placeholder="Vzdevek" oninput="renderLeaderboard()">
@@ -512,6 +520,7 @@ body:has(.winner-dialog[open]){overflow:hidden}
      <option value="ratio">Delež zmag</option>
      <option value="average">Skupno povprečje</option>
      <option value="peak">Najboljše povprečje v eni igri</option>
+     <option value="visit">Najvišja serija</option>
      <option value="turns">Najmanj potez do zmage</option>
      <option value="darts">Najmanj puščic do zmage</option>
      <option value="time">Najhitrejša zmaga</option>
@@ -1324,7 +1333,10 @@ function recordCompletedGame(finished) {
    id:finished.recordId, start:finished.start, rule:finished.rule,
    recordedAt:Date.now(),
    seconds, winner, places:[...(finished.places || [winner])],
-   players:finished.players.map(({name,darts,turns,points})=>({name,darts,turns,points}))
+   players:finished.players.map(({name,darts,turns,points,history})=>({
+    name,darts,turns,points,
+    bestVisit:history.length ? history.reduce((best,turn)=>Math.max(best,turn.bust?0:turn.total),0) : null
+   }))
   };
   localStorage.setItem(key, JSON.stringify(record));
   addToGroupOutbox('results',record.id,record);
@@ -1351,7 +1363,7 @@ function summarizePlayers(records, format = '') {
   const key = nicknameKey(name);
   if (!players.has(key)) players.set(key,{
    name:key==='frč'?'Frč':name, wins:0, losses:0, games:0, darts:0, turns:0,
-   points:0, peak:null, best:new Map(), historical:false
+   points:0, peak:null, visit:null, best:new Map(), historical:false
   });
   return players.get(key);
  }
@@ -1393,6 +1405,8 @@ function summarizePlayers(records, format = '') {
    summary.darts += player.darts;
    summary.turns += player.turns;
    summary.points += player.points;
+   if (Number.isInteger(player.bestVisit) && player.bestVisit>=0 && player.bestVisit<=180)
+    summary.visit = Math.max(summary.visit ?? 0, player.bestVisit);
    if (player.darts) summary.peak = Math.max(summary.peak ?? 0,player.points*3/player.darts);
    if (i!==record.winner) { summary.losses++; return; }
    summary.wins++;
@@ -1472,11 +1486,21 @@ function renderHeadToHead(records) {
 
 function renderLeaderboardOverview(players, query) {
  const ranked = [...players].sort((a,b)=>
-  b.wins-a.wins || b.wins/b.games-a.wins/a.games || a.name.localeCompare(b.name,'sl'));
+  b.wins/b.games-a.wins/a.games || b.wins-a.wins || a.name.localeCompare(b.name,'sl'));
+ const king = ranked[0];
+ const crown = $('kingPikada');
+ crown.hidden = !king;
+ crown.innerHTML = king ? `<article class="king-card">
+  <h2>King Pikada</h2>
+  ${avatarMarkup(king.name)}
+  <div class="king-name">${esc(king.name)}</div>
+  <div class="record-summary">${statNumber(king.wins/king.games*100)} % zmag</div>
+  <span class="note">${king.wins} / ${king.games} iger</span>
+ </article>` : '';
  const rows = ranked.map((player,rank)=>({player,rank})).filter(({player})=>nicknameKey(player.name).includes(query));
  $('leaderOverview').innerHTML = rows.length ?
-  `<table class="leader-overview" aria-label="Skupna lestvica po zmagah">
-   <thead><tr><th scope="col">Igralec</th><th scope="col">Zmage</th><th scope="col">Delež zmag</th></tr></thead>
+  `<table class="leader-overview" aria-label="Skupna lestvica po odstotku zmag">
+   <thead><tr><th scope="col">Igralec</th><th scope="col">Zmage</th><th scope="col" aria-sort="descending">Delež zmag</th></tr></thead>
    <tbody>${rows.map(({player,rank})=>`<tr>
     <td>${rank+1}. ${esc(player.name)}</td><td>${player.wins}</td>
     <td>${statNumber(player.wins/player.games*100)} %</td>
@@ -1509,12 +1533,14 @@ function renderLeaderboard() {
    if (metric==='ratio') return p.wins/p.games*100;
    if (metric==='average') return p.darts ? p.points*3/p.darts : null;
    if (metric==='peak') return p.peak;
+   if (metric==='visit') return p.visit;
    return p.best.get(format)?.[metric==='time'?'seconds':metric] ?? null;
   };
   const ranked = players.filter(p=>value(p)!==null).sort((a,b)=>
    (bestMetric ? value(a)-value(b) : value(b)-value(a)) || b.wins-a.wins || a.name.localeCompare(b.name,'sl'));
   const rows = ranked.map((p,rank)=>({p,rank})).filter(({p})=>nicknameKey(p.name).includes(query));
-  $('leaderMetricHelp').textContent = metric==='time' ?
+  $('leaderMetricHelp').textContent = metric==='visit' ?
+   'Največ točk v eni potrjeni potezi do treh puščic. BUST šteje 0. Stare igre brez podatka o seriji niso vključene.' : metric==='time' ?
    'Čas teče od začetka do potrditve zadnjega meta, skupaj s premori.' :
    bestMetric ? 'Primerjava zmag znotraj istega formata igre.' :
    'Povprečje je preračunano na tri puščice. Delež zmag temelji na končanih igrah.';
@@ -1523,12 +1549,14 @@ function renderLeaderboard() {
    ${p.games?`<div>${highlight('wins',`${p.wins} zmag`)} · ${p.losses} porazov · ${highlight('ratio',`${statNumber(p.wins/p.games*100)} % zmag`)}</div>
    <div>${p.games} iger · ${p.turns} potez · ${p.darts} puščic</div>
    <div>Povprečje ${highlight('average',statNumber(p.darts?p.points*3/p.darts:null))} · najboljša igra ${highlight('peak',statNumber(p.peak))} točk / 3 puščice</div>`:''}
+   ${p.visit===null?'':`<div>Najvišja serija ${highlight('visit',`${p.visit} točk`)}</div>`}
    ${p.historical?'<p class="note">Vključuje zgodovinski povzetek.</p>':''}
    ${[...p.best.values()].sort((a,b)=>a.start-b.start || a.rule.localeCompare(b.rule)).map(best=>
     `<div class="record-best">${best.start} · ${RULE_NAMES[best.rule]} · najmanj ${highlight('turns',`${best.turns} potez`)} / ${highlight('darts',`${best.darts} puščic`)}${best.seconds===null?'':` · najhitreje ${highlight('time',formatElapsed(best.seconds))}`}</div>`).join('')}
   </article>`).join('') || (ranked.length?'Za ta vzdevek ni zadetkov.':'Za to lestvico še ni rezultatov.');
   renderHeadToHead(records);
  } catch(e) {
+  $('kingPikada').hidden = true;
   $('leaderOverview').textContent = 'Lestvice ni bilo mogoče prebrati.';
   out.textContent = '';
  }
