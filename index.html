@@ -154,7 +154,9 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 .leader-overview td:nth-child(3),.ranked-stat{color:var(--green);font-weight:900}
 .player-counts{display:block}
 .record-summary{color:var(--green);font-weight:800;margin-bottom:5px}
-.record-best{color:var(--muted);font-size:13px;line-height:1.6}
+.metric-row{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.metric-row h3{margin:0;min-width:0}
+.metric-row .ranked-stat{text-align:right}
 @media(max-width:600px){
  body:has(#game.active #playTab:not([hidden])) header{padding:5px 10px;gap:6px}
  body:has(#game.active #playTab:not([hidden])) .sub{display:none}
@@ -1533,7 +1535,6 @@ function renderLeaderboard() {
   setSelectOptions(filter, bestMetric ? formats : [['','Vsi formati'],...formats], bestMetric?'501 double':'');
   const format = filter.value;
   const players = format ? summarizePlayers(records,format) : overall;
-  const highlight = (key,text) => key===metric ? `<strong class="ranked-stat">${text}</strong>` : text;
   const value = p => {
    if (!bestMetric && !p.games) return null;
    if (metric==='wins') return p.wins;
@@ -1550,16 +1551,14 @@ function renderLeaderboard() {
    'Največ točk v eni potrjeni potezi do treh puščic. BUST šteje 0. Stare igre brez podatka o seriji niso vključene.' : metric==='time' ?
    'Čas teče od začetka do potrditve zadnjega meta, skupaj s premori.' :
    bestMetric ? 'Primerjava zmag znotraj istega formata igre.' :
-   'Povprečje je preračunano na tri puščice. Delež zmag temelji na končanih igrah.';
-  out.innerHTML = rows.map(({p,rank})=>`<article class="player-record">
+   ['average','peak'].includes(metric) ? 'Povprečje je preračunano na tri puščice.' : '';
+  const units = {
+   wins:'zmag', ratio:'% zmag', average:'točk / 3 puščice', peak:'točk / 3 puščice',
+   visit:'točk', turns:'potez', darts:'puščic'
+  };
+  out.innerHTML = rows.map(({p,rank})=>`<article class="player-record metric-row">
    <h3>${rank+1}. ${esc(p.name)}</h3>
-   ${p.games?`<div>${highlight('wins',`${p.wins} zmag`)} · ${p.losses} porazov · ${highlight('ratio',`${statNumber(p.wins/p.games*100)} % zmag`)}</div>
-   <div>${p.games} iger · ${p.turns} potez · ${p.darts} puščic</div>
-   <div>Povprečje ${highlight('average',statNumber(p.darts?p.points*3/p.darts:null))} · najboljša igra ${highlight('peak',statNumber(p.peak))} točk / 3 puščice</div>`:''}
-   ${p.visit===null?'':`<div>Najvišja serija ${highlight('visit',`${p.visit} točk`)}</div>`}
-   ${p.historical?'<p class="note">Vključuje zgodovinski povzetek.</p>':''}
-   ${[...p.best.values()].sort((a,b)=>a.start-b.start || a.rule.localeCompare(b.rule)).map(best=>
-    `<div class="record-best">${best.start} · ${RULE_NAMES[best.rule]} · najmanj ${highlight('turns',`${best.turns} potez`)} / ${highlight('darts',`${best.darts} puščic`)}${best.seconds===null?'':` · najhitreje ${highlight('time',formatElapsed(best.seconds))}`}</div>`).join('')}
+   <strong class="ranked-stat">${metric==='time' ? formatElapsed(value(p)) : `${statNumber(value(p))} ${units[metric]}`}</strong>
   </article>`).join('') || (ranked.length?'Za ta vzdevek ni zadetkov.':'Za to lestvico še ni rezultatov.');
   renderHeadToHead(records);
  } catch(e) {
