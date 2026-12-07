@@ -89,7 +89,8 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 .dart-box small{color:var(--muted)}
 .pad{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px}
 .pad button{padding:11px 4px;background:#253129;color:var(--text);border:1px solid #35443a}
-.pad .mult{background:#354b2c;color:#d9ffc0}
+.pad .double{background:#263e55;color:#d8edff;border-color:#416685}
+.pad .triple{background:#4b3521;color:#ffe5ba;border-color:#79552d}
 .pad .bull{background:#59451d;color:#ffe5a7}
 .current-entry{font-size:30px;font-weight:950;color:var(--green);text-align:center;padding:10px}
 .checkout{background:#172319;border:1px solid #405b38;border-radius:14px;padding:14px;margin-bottom:14px}
@@ -140,6 +141,8 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 .pad-special{margin-top:8px}
 .pad-modes button,.pad-special button{flex:1;min-width:0;padding:8px 4px}
 .pad-modes button[aria-pressed="true"]{background:var(--green);color:#10170e}
+#modeD[aria-pressed="true"]{background:#99ccf5;color:#102537;border-color:#99ccf5}
+#modeT[aria-pressed="true"]{background:#f2c66d;color:#30200b;border-color:#f2c66d}
 .player-record{border-top:1px solid var(--line);padding:13px 0}
 .player-record:last-child{padding-bottom:0}
 .player-record h3{margin-bottom:6px;overflow-wrap:anywhere}
@@ -1195,13 +1198,17 @@ function advanceUnplacedPlayer() {
  } while (game.players[game.current].score===0);
 }
 
+function dartDisplayLabel(d) {
+ return d.m==='MISS' ? 'Deblo' : d.label;
+}
+
 function dartsMarkup(editable) {
  return [0,1,2].map(i => {
   const d = game.throws[i];
   return `<button class="dart-box ${editable && editIndex===i?'selected':''}"
    ${editable && d ? `onclick="editDart(${i})"` : 'disabled'}>
    <small>MET ${i+1}</small>
-   <b>${d ? esc(d.label) : '–'}</b>
+   <b>${d ? esc(dartDisplayLabel(d)) : '–'}</b>
    <small>${d ? d.score+' točk' : ''}</small>
   </button>`;
  }).join('');
@@ -1267,8 +1274,8 @@ function renderPad(locked) {
   $('mode'+mode).disabled = locked;
  }
  const buttons = darts => darts.map(d =>
-  `<button ${locked?'disabled':''} class="${d.n===25?'bull':d.m==='S'?'':'mult'}"
-   onclick="addDart(${d.n},'${d.m}')">${d.m==='MISS'?'Deblo':esc(d.label)}</button>`).join('');
+  `<button ${locked?'disabled':''} class="${d.n===25?'bull':d.m==='D'?'double':d.m==='T'?'triple':''}"
+   onclick="addDart(${d.n},'${d.m}')">${esc(dartDisplayLabel(d))}</button>`).join('');
  $('scorePad').innerHTML = buttons(Array.from({length:20},(_,i)=>dart(i+1,padMode)));
  $('specialPad').innerHTML = buttons([dart(0,'MISS'), dart(25,'S'), dart(25,'D')]);
 }
@@ -1577,7 +1584,7 @@ function renderStats() {
  $('historyContent').innerHTML = game.history.length ?
   game.history.slice(0,30).map(h =>
    `<div class="history-row">
-    <span>${esc(h.player)} · ${h.throws.map(d=>esc(d.label)).join(', ')}
+    <span>${esc(h.player)} · ${h.throws.map(d=>esc(dartDisplayLabel(d))).join(', ')}
     ${h.bust?' · BUST':h.win?' · ZAKLJUČEK':''}</span>
     <b>${h.bust?'0':h.total}</b>
    </div>`
