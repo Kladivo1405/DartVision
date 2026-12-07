@@ -243,6 +243,12 @@ body:has(.winner-dialog[open]){overflow:hidden}
 .side-panel .turn-actions{margin:6px 0}
 .side-result ul{padding-left:22px;margin:6px 0}
 .side-result li{padding:4px 0}
+.party-quiz h3{margin:0 0 10px}
+.party-quiz-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.party-quiz-options button{text-align:left;overflow-wrap:anywhere;min-height:44px}
+.party-quiz-options button.correct{border-color:var(--green);color:var(--green);opacity:1}
+.party-quiz-options button.wrong{border-color:#ff8c8c;color:#ff8c8c;opacity:1}
+#partyQuizFeedback{margin:10px 0 0}
 </style>
 </head>
 <body>
@@ -623,6 +629,7 @@ body:has(.winner-dialog[open]){overflow:hidden}
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script src="dartvision-shared.js"></script>
+<script src="dartvision-quiz.js"></script>
 <script>
 'use strict';
 
@@ -1098,14 +1105,14 @@ const SIDE_GAMES = {
  },
  party: {
   title:'Deblo & družba',
-  help:'Vsak sektor ima svojo foro. Po potrditvi se prikažejo naloge za celo potezo. Za zdravice velja tudi voda, vsak lahko preskoči.'
+  help:'Vsak sektor ima svojo foro. Po potrditvi se prikažejo naloge za celo potezo. Zadetek v 2 sproži vprašanje. Za zdravice velja tudi voda, vsak lahko preskoči.'
  }
 };
 
 const PARTY_TASKS = [
  'Deblo! Tarči se uradno opraviči.',
  'Izberi nekoga za požirek.',
- 'Daj petko igralcu na levi.',
+ 'Vprašanje za metalca.',
  'Izberi igralca in mu daj pikado vzdevek. Od zdaj ga vsi kličejo tako do konca igre.',
  'Igralec na desni lahko naredi požirek.',
  'Naslednji igralec na vrsti lahko naredi požirek.',
@@ -1126,6 +1133,12 @@ const PARTY_TASKS = [
 ];
 
 let sideGame = null;
+const PARTY_QUIZ_KEY = 'dartvision-party-quiz-used-v1';
+let usedPartyQuestions = new Set();
+try {
+ const used = JSON.parse(localStorage.getItem(PARTY_QUIZ_KEY));
+ if (Array.isArray(used)) usedPartyQuestions = new Set(used);
+} catch(e) {}
 
 function selectGameType() {
  const definition = SIDE_GAMES[$('gameType').value];
@@ -1197,13 +1210,55 @@ function partyTask(hit) {
  return PARTY_TASKS[hit.n];
 }
 
+function drawPartyQuestion() {
+ const available = PARTY_QUESTIONS.filter(([question])=>!usedPartyQuestions.has(question));
+ const pool = available.length ? available : PARTY_QUESTIONS;
+ if (!available.length) usedPartyQuestions.clear();
+ const [question,correct,...distractors] = pool[Math.floor(Math.random()*pool.length)];
+ usedPartyQuestions.add(question);
+ try { localStorage.setItem(PARTY_QUIZ_KEY,JSON.stringify([...usedPartyQuestions])); } catch(e) {}
+
+ const answers = [correct,...distractors];
+ for (let i=answers.length-1;i>0;i--) {
+  const j = Math.floor(Math.random()*(i+1));
+  [answers[i],answers[j]] = [answers[j],answers[i]];
+ }
+ return {question,correct,answers,selected:null};
+}
+
+function answerPartyQuestion(index) {
+ const quiz = sideGame?.lastVisit?.quiz;
+ if (!quiz || quiz.selected!==null || !Number.isInteger(index) || !quiz.answers[index]) return;
+ quiz.selected = quiz.answers[index];
+ renderSideGame();
+ $('partyQuizFeedback')?.focus();
+}
+
+function partyQuizMarkup(quiz) {
+ if (!quiz) return '';
+ const answered = quiz.selected!==null;
+ const options = quiz.answers.map((answer,i)=>{
+  const status = !answered ? '' : answer===quiz.correct ? 'correct' : answer===quiz.selected ? 'wrong' : '';
+  return `<button class="secondary ${status}" type="button" onclick="answerPartyQuestion(${i})" ${answered?'disabled':''}>
+   <b>${'ABCD'[i]}.</b> ${esc(answer)}</button>`;
+ }).join('');
+ const feedback = quiz.selected===quiz.correct ?
+  'Pravilno! Požirek odpade. 🎉' :
+  `Napačno! Pravilen odgovor je ${esc(quiz.correct)}. Metalec lahko naredi požirek.`;
+ return `<div class="checkout party-quiz">
+  <h3>${esc(quiz.question)}</h3>
+  <div class="party-quiz-options">${options}</div>
+  ${answered?`<p id="partyQuizFeedback" tabindex="-1">${feedback}</p>`:''}
+ </div>`;
+}
+
 function setSideMode(mode) {
  sideGame.mode = mode;
  renderSideGame();
 }
 
 function addSideDart(n,m) {
- if (!sideGame || sideGame.winner!==null || sideGame.turn.length>=3) return;
+ if (!sideGame || sideGame.winner!==null || sideGame.turn.length>=3 || sideGame.lastVisit?.quiz?.selected===null) return;
  const targets = SIDE_GAMES[sideGame.type].targets;
  if (targets && sideProgressAfter(sideGame.turn).progress===targets.length) return;
  sideGame.turn.push(dart(n,m));
@@ -1238,7 +1293,8 @@ function confirmSideTurn() {
    if (names.length===1) sideGame.record = recordSoloBest(sideGame.attempts[current]);
   }
  }
- sideGame.lastVisit = {name:names[current],turn};
+ const hasQuiz = type==='party' && turn.some(hit=>hit.n===2);
+ sideGame.lastVisit = {name:names[current],turn,quiz:hasQuiz ? drawPartyQuestion() : null};
  if (sideGame.winner===null) sideGame.current = (current+1)%names.length;
  sideGame.turn = [];
  sideGame.mode = 'S';
@@ -1250,6 +1306,7 @@ function renderSideGame() {
  const {names,current,winner,mode,turn,lastVisit,record} = sideGame;
  const finished = winner!==null;
  const party = !targets;
+ const awaitingAnswer = lastVisit?.quiz?.selected===null;
  const preview = party ? null : sideProgressAfter(turn);
  const name = names[current];
  $('sideTitle').textContent = title;
@@ -1270,14 +1327,14 @@ function renderSideGame() {
  $('sideModes').hidden = party;
  $('sideModes').innerHTML = party ? '' : [['S','Enojno'],['D','Dvojno'],['T','Trojno']].map(([value,label])=>
   `<button class="secondary" aria-pressed="${mode===value}" onclick="setSideMode('${value}')">${label}</button>`).join('');
- const locked = turn.length===3 || (!party && preview.progress===targets.length);
+ const locked = awaitingAnswer || turn.length===3 || (!party && preview.progress===targets.length);
  const button = (n,m,label)=>`<button class="secondary" onclick="addSideDart(${n},'${m}')" ${locked?'disabled':''}>${label}</button>`;
  $('sidePad').innerHTML = Array.from({length:20},(_,i)=>button(i+1,mode,party?i+1:mode+(i+1))).join('');
  $('sideSpecial').innerHTML = button(0,'MISS','Deblo')+button(25,'S','25')+button(25,'D','BULL');
  $('sideReplay').hidden = !finished;
  $('sideResult').innerHTML = party && lastVisit ?
   `<h2>Naloge za potezo · ${esc(lastVisit.name)}</h2><ul>${lastVisit.turn.map(hit=>
-   `<li><b>${dartDisplayLabel(hit)}</b> · ${partyTask(hit)}</li>`).join('')}</ul>` :
+   `<li><b>${dartDisplayLabel(hit)}</b> · ${partyTask(hit)}</li>`).join('')}</ul>${partyQuizMarkup(lastVisit.quiz)}` :
   record ? `<p><b>${record.improved?'Nov osebni rekord':'Osebni rekord'}</b> · ${record.best} puščic</p>` : '';
 }
 
