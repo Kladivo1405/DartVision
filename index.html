@@ -204,6 +204,10 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 }
 #winnerAvatar .profile-avatar{width:144px;height:144px;font-size:48px;border-color:var(--green)}
 #winnerAvatar{margin:12px auto 0}
+#kikoWelcomeTitle{font-size:clamp(24px,7vw,38px);line-height:1.12;color:var(--green)}
+#kikoWelcomeAvatar{margin:18px auto}
+#kikoWelcomeAvatar .profile-avatar{width:min(52vw,208px);height:auto;aspect-ratio:1;font-size:52px;border:2px solid var(--green)}
+#kikoWelcome button{width:100%}
 .profile-settings{margin-top:14px}
 .profile-settings summary{cursor:pointer;color:var(--muted);padding:8px 0}
 .selfie-preview{width:min(100%,240px);aspect-ratio:1;object-fit:cover;border-radius:12px;background:#0f1511}
@@ -549,6 +553,11 @@ body:has(.winner-dialog[open]){overflow:hidden}
  </div>
 </section>
 </main>
+<dialog id="kikoWelcome" class="winner-dialog" aria-labelledby="kikoWelcomeTitle">
+ <h2 id="kikoWelcomeTitle">IGRA V KATERI KIKO VEDNO IZGUBI 😁</h2>
+ <div id="kikoWelcomeAvatar"></div>
+ <form method="dialog"><button autofocus>GREMO IGRAT</button></form>
+</dialog>
 <dialog id="winnerDialog" class="winner-dialog" aria-labelledby="winnerName" oncancel="event.preventDefault()">
  <div class="eyebrow">WINNER</div>
  <p class="note warning" id="testWinnerStatus" hidden>TESTNA IGRA · BREZ VPISA NA LESTVICO</p>
@@ -623,6 +632,7 @@ async function groupApi(code, profiles = [], results = []) {
 function applyGroupSnapshot(snapshot) {
  sharedProfiles = new Map(snapshot.profiles.map(p=>[p.key,p]));
  sharedResults = new Map(snapshot.results.map(r=>[r.id,r]));
+ if ($('kikoWelcome').open) $('kikoWelcomeAvatar').innerHTML = avatarMarkup('Kiko');
  if ($('setup').classList.contains('active')) renderPlayerInputs();
  if ($('leaderboard').classList.contains('active')) renderLeaderboard();
 }
@@ -2914,6 +2924,11 @@ if (location.hash===testFragment) history.replaceState(null,'',location.pathname
 $('privateTestRoom').hidden = !testAccess;
 initSharedGroup();
 try { $('resumeBtn').hidden=!localStorage.getItem(SAVE_KEY); } catch(e) {}
+// The released APK uses Android WebView's default user agent.
+if (/Android[^)]*; wv\)/.test(navigator.userAgent) && typeof $('kikoWelcome').showModal==='function') {
+ $('kikoWelcomeAvatar').innerHTML = avatarMarkup('Kiko');
+ $('kikoWelcome').showModal();
+}
 requestAnimationFrame(animationLoop);
 </script>
 </body>
