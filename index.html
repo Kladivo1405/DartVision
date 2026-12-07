@@ -249,6 +249,17 @@ body:has(.winner-dialog[open]){overflow:hidden}
 .party-quiz-options button.correct{border-color:var(--green);color:var(--green);opacity:1}
 .party-quiz-options button.wrong{border-color:#ff8c8c;color:#ff8c8c;opacity:1}
 #partyQuizFeedback{margin:10px 0 0}
+#sidePending.single-dart{grid-template-columns:1fr}
+.party-reveal{border:1px solid var(--line);border-left:3px solid var(--green);border-radius:12px;padding:10px 12px;margin:8px 0}
+.party-reveal h2{margin-bottom:4px}
+.party-reveal p{margin:0}
+@media (prefers-reduced-motion:no-preference){
+ .party-reveal.is-new{animation:party-reveal 320ms ease-out both}
+ @keyframes party-reveal{
+  from{opacity:0;transform:translateY(8px) scale(.98);border-color:var(--green)}
+  to{opacity:1;transform:translateY(0) scale(1)}
+ }
+}
 </style>
 </head>
 <body>
@@ -1105,7 +1116,7 @@ const SIDE_GAMES = {
  },
  party: {
   title:'Deblo & družba',
-  help:'Vsak sektor ima svojo foro. Po potrditvi se prikažejo naloge za celo potezo. Zadetek v 2 sproži vprašanje. Za zdravice velja tudi voda, vsak lahko preskoči.'
+  help:'Vsak ima en met na potezo. Potrdi zadetek, da se razkrije naloga. Zadetek v 2 sproži vprašanje. Za zdravice velja tudi voda, vsak lahko preskoči.'
  }
 };
 
@@ -1257,8 +1268,12 @@ function setSideMode(mode) {
  renderSideGame();
 }
 
+function sideTurnLimit() {
+ return sideGame.type==='party' ? 1 : 3;
+}
+
 function addSideDart(n,m) {
- if (!sideGame || sideGame.winner!==null || sideGame.turn.length>=3 || sideGame.lastVisit?.quiz?.selected===null) return;
+ if (!sideGame || sideGame.winner!==null || sideGame.turn.length>=sideTurnLimit() || sideGame.lastVisit?.quiz?.selected===null) return;
  const targets = SIDE_GAMES[sideGame.type].targets;
  if (targets && sideProgressAfter(sideGame.turn).progress===targets.length) return;
  sideGame.turn.push(dart(n,m));
@@ -1293,15 +1308,15 @@ function confirmSideTurn() {
    if (names.length===1) sideGame.record = recordSoloBest(sideGame.attempts[current]);
   }
  }
- const hasQuiz = type==='party' && turn.some(hit=>hit.n===2);
+ const hasQuiz = type==='party' && turn[0].n===2;
  sideGame.lastVisit = {name:names[current],turn,quiz:hasQuiz ? drawPartyQuestion() : null};
  if (sideGame.winner===null) sideGame.current = (current+1)%names.length;
  sideGame.turn = [];
  sideGame.mode = 'S';
- renderSideGame();
+ renderSideGame(true);
 }
 
-function renderSideGame() {
+function renderSideGame(reveal = false) {
  const {title,targets} = SIDE_GAMES[sideGame.type];
  const {names,current,winner,mode,turn,lastVisit,record} = sideGame;
  const finished = winner!==null;
@@ -1314,27 +1329,32 @@ function renderSideGame() {
  $('sideProgress').innerHTML = party ? '' : names.map((player,i)=>
   `<div class="player-card ${i===current?'current':''}"><b>${esc(player)}</b>
    <div class="note">${sideGame.progress[i]} / ${targets.length} tarč · ${sideGame.attempts[i]} puščic</div></div>`).join('');
- const goal = party ? 'Na vrsti' : finished ? 'Zaključeno' : preview.progress===targets.length ? 'Potrdi zaključek' : 'Naslednja tarča';
- const detail = party ? name : finished ? `${names[winner]} · ${sideGame.attempts[winner]} puščic` :
+ const goal = party ? (awaitingAnswer ? 'Vprašanje za' : 'Na vrsti') : finished ? 'Zaključeno' : preview.progress===targets.length ? 'Potrdi zaključek' : 'Naslednja tarča';
+ const detail = party ? (awaitingAnswer ? lastVisit.name : name) : finished ? `${names[winner]} · ${sideGame.attempts[winner]} puščic` :
   preview.progress===targets.length ? name : sideTargetLabel(targets[preview.progress]);
  $('sideGoal').innerHTML = `<div class="eyebrow">${goal}</div><strong>${esc(detail)}</strong>`+
   (party || finished ? '' : `<div class="note">Na vrsti ${esc(name)}</div>`);
  $('sidePending').hidden = finished;
- $('sidePending').innerHTML = [0,1,2].map(i=>`<div class="dart-box"><small>MET ${i+1}</small><b>${turn[i]?dartDisplayLabel(turn[i]):'–'}</b></div>`).join('');
+ $('sidePending').classList.toggle('single-dart',party);
+ $('sidePending').innerHTML = Array.from({length:sideTurnLimit()},(_,i)=>
+  `<div class="dart-box"><small>${party?'MET':'MET '+(i+1)}</small><b>${turn[i]?dartDisplayLabel(turn[i]):'–'}</b></div>`).join('');
  $('sideConfirm').parentElement.hidden = finished;
  $('sideConfirm').disabled = $('sideUndo').disabled = !turn.length;
  $('sideInput').hidden = finished;
  $('sideModes').hidden = party;
  $('sideModes').innerHTML = party ? '' : [['S','Enojno'],['D','Dvojno'],['T','Trojno']].map(([value,label])=>
   `<button class="secondary" aria-pressed="${mode===value}" onclick="setSideMode('${value}')">${label}</button>`).join('');
- const locked = awaitingAnswer || turn.length===3 || (!party && preview.progress===targets.length);
+ const locked = awaitingAnswer || turn.length>=sideTurnLimit() || (!party && preview.progress===targets.length);
  const button = (n,m,label)=>`<button class="secondary" onclick="addSideDart(${n},'${m}')" ${locked?'disabled':''}>${label}</button>`;
  $('sidePad').innerHTML = Array.from({length:20},(_,i)=>button(i+1,mode,party?i+1:mode+(i+1))).join('');
  $('sideSpecial').innerHTML = button(0,'MISS','Deblo')+button(25,'S','25')+button(25,'D','BULL');
  $('sideReplay').hidden = !finished;
- $('sideResult').innerHTML = party && lastVisit ?
-  `<h2>Naloge za potezo · ${esc(lastVisit.name)}</h2><ul>${lastVisit.turn.map(hit=>
-   `<li><b>${dartDisplayLabel(hit)}</b> · ${partyTask(hit)}</li>`).join('')}</ul>${partyQuizMarkup(lastVisit.quiz)}` :
+ const hit = lastVisit?.turn[0];
+ $('sideResult').innerHTML = party && hit ?
+  `<div class="party-reveal ${reveal?'is-new':''}">
+   <h2>${esc(lastVisit.name)} · ${dartDisplayLabel(hit)}</h2>
+   <p>${partyTask(hit)}</p>${partyQuizMarkup(lastVisit.quiz)}
+  </div>` :
   record ? `<p><b>${record.improved?'Nov osebni rekord':'Osebni rekord'}</b> · ${record.best} puščic</p>` : '';
 }
 
