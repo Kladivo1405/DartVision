@@ -231,6 +231,18 @@ body:has(.winner-dialog[open]){overflow:hidden}
 .doubles-score .player-card{min-height:0}
 #winnerAvatar .profile-avatar + .profile-avatar{margin-left:8px}
 #winnerAvatar:has(.profile-avatar + .profile-avatar) .profile-avatar{width:min(27vw,144px);height:auto;aspect-ratio:1}
+.side-panel{padding:clamp(10px,4vw,20px)}
+.side-panel h1{font-size:clamp(23px,6vw,32px);margin-bottom:10px}
+.side-panel .checkout{margin:8px 0}
+.side-panel .checkout strong{font-size:clamp(22px,6vw,32px)}
+.side-panel .player-card{padding:8px}
+.side-panel .pad{grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}
+.side-panel .pad button{padding:6px;min-height:42px}
+.side-panel .dart-row{margin:8px 0}
+.side-panel .dart-box{min-height:40px;padding:4px}
+.side-panel .turn-actions{margin:6px 0}
+.side-result ul{padding-left:22px;margin:6px 0}
+.side-result li{padding:4px 0}
 </style>
 </head>
 <body>
@@ -250,7 +262,17 @@ body:has(.winner-dialog[open]){overflow:hidden}
   <div class="eyebrow">Nova tekma</div>
   <h1>Pripravljeni na <span style="color:var(--green)">180?</span></h1>
   <p class="muted">Izberi igro, igralce in pravila.</p>
-  <div class="grid">
+  <div class="field">
+   <label for="gameType">IGRA</label>
+   <select id="gameType" onchange="selectGameType()">
+    <option value="x01">Klasični pikado</option>
+    <option value="clock">Okoli tarče · 1 do 20 + Bull</option>
+    <option value="exam">Izpit za mojstra · točno določena polja</option>
+    <option value="party">Deblo &amp; družba · drinking game</option>
+   </select>
+   <p class="note" id="gameTypeHelp" hidden></p>
+  </div>
+  <div class="grid" id="x01Options">
    <div class="field">
     <label for="startScore">ZAČETNI REZULTAT</label>
     <select id="startScore"></select>
@@ -267,7 +289,7 @@ body:has(.winner-dialog[open]){overflow:hidden}
   <div class="field">
    <label for="playerCount">IGRALCI IN EKIPE</label>
    <select id="playerCount" onchange="renderPlayerInputs()">
-    <option>1</option><option selected>2</option><option>3</option><option>4</option>
+    <option value="1">1</option><option selected>2</option><option>3</option><option>4</option>
     <option>5</option><option>6</option><option>7</option><option>8</option>
     <option value="doubles">Dvojice · 2 proti 2</option>
    </select>
@@ -323,7 +345,7 @@ body:has(.winner-dialog[open]){overflow:hidden}
     </div>
    </div>
   </details>
-  <div class="actions"><button onclick="startGame()">ZAČNI IGRO →</button><button class="secondary" onclick="openLab()">TEST KAMERE</button></div>
+  <div class="actions"><button onclick="startSelectedGame()">ZAČNI IGRO →</button><button class="secondary" onclick="openLab()">TEST KAMERE</button></div>
   <details id="privateTestRoom" class="profile-settings" hidden>
    <summary>Testna soba</summary>
    <p class="note">Testne igre uporabljajo izbrane igralce in pravila. Rezultati se ne shranijo.</p>
@@ -335,7 +357,7 @@ body:has(.winner-dialog[open]){overflow:hidden}
  </div>
  <div class="panel">
   <div class="grid">
-   <div>✓ Igre 101–901 in dvojice</div><div>✓ Več igralcev</div>
+   <div>✓ Igre 301, 501, 701 in dvojice</div><div>✓ Več igralcev</div>
    <div>✓ Ročni vnos in popravljanje</div><div>✓ Bust in pravila zaključka</div>
    <div>✓ Checkout in statistika</div><div>✓ Shranjevanje igre</div>
   </div>
@@ -500,6 +522,28 @@ body:has(.winner-dialog[open]){overflow:hidden}
  </div>
 </section>
 
+<section id="sideGame" class="screen">
+ <div class="panel side-panel">
+  <h1 id="sideTitle"></h1>
+  <div class="scoreboard" id="sideProgress" hidden></div>
+  <div class="checkout" id="sideGoal" role="status"></div>
+  <div class="dart-row" id="sidePending"></div>
+  <div class="turn-actions">
+   <button id="sideConfirm" onclick="confirmSideTurn()" disabled>POTRDI POTEZO</button>
+   <button class="secondary" id="sideUndo" onclick="undoSideDart()" disabled>RAZVELJAVI</button>
+  </div>
+  <div id="sideResult" class="side-result" aria-live="polite"></div>
+  <div id="sideInput">
+   <div class="pad-modes" id="sideModes" aria-label="Množitelj zadetka"></div>
+   <div class="pad" id="sidePad"></div>
+   <div class="pad-special" id="sideSpecial"></div>
+  </div>
+  <div class="actions">
+   <button id="sideReplay" onclick="replaySideGame()" hidden>IGRAJ ZNOVA</button>
+   <button class="secondary" onclick="leaveSideGame()">NASTAVITVE</button>
+  </div>
+ </div>
+</section>
 <section id="finished" class="screen">
  <div class="panel" style="text-align:center">
   <h1>Razvrstitev</h1>
@@ -583,7 +627,8 @@ body:has(.winner-dialog[open]){overflow:hidden}
 'use strict';
 
 const $ = id => document.getElementById(id);
-const START_SCORES = [101,301,401,501,601,701,901];
+const START_SCORES = [301,501,701];
+const LEGACY_START_SCORES = [101,401,601,901];
 const SAVE_KEY = 'dartvision-save';
 const TEST_ACCESS_KEY = 'dartvision-test-room-enabled';
 let testAccess = false, regularGameBeforeTest = null;
@@ -1038,6 +1083,202 @@ function dart(n,m) {
   score:m === 'MISS' ? 0 : n * ({S:1,D:2,T:3}[m]),
   label:m === 'MISS' ? 'MISS' : n === 25 ? (m === 'D' ? 'BULL' : '25') : m+n
  };
+}
+
+const SIDE_GAMES = {
+ clock: {
+  title:'Okoli tarče',
+  help:'Zadeni 1–20 po vrsti, nato rdeči Bull. Pri številkah šteje vsak obroč. Solo loviš osebni rekord.',
+  targets:[...Array.from({length:20},(_,i)=>({n:i+1})),{n:25,m:'D'}]
+ },
+ exam: {
+  title:'Izpit za mojstra',
+  help:'Zadeni točno polje po vrsti. Od S20 do Bulla v čim manj puščicah.',
+  targets:[[20,'S'],[16,'D'],[19,'T'],[8,'D'],[20,'T'],[25,'S'],[25,'D']].map(([n,m])=>({n,m}))
+ },
+ party: {
+  title:'Deblo & družba',
+  help:'Vsak sektor ima svojo foro. Po potrditvi se prikažejo naloge za celo potezo. Za zdravice velja tudi voda, vsak lahko preskoči.'
+ }
+};
+
+const PARTY_TASKS = [
+ 'Deblo! Tarči se uradno opraviči.',
+ 'Izberi nekoga za požirek.',
+ 'Daj petko igralcu na levi.',
+ 'Nekomu podari pikado vzdevek.',
+ 'Igralec na desni lahko naredi požirek.',
+ 'Napovej naslednji met kot športni komentator.',
+ 'Pokaži svojo najbolj dramatično pozo ob zmagi.',
+ 'Povej svoj najboljši izgovor za zgrešen met.',
+ 'Razglasi igralca z najbolj elegantnim metom.',
+ 'Izberi dve osebi za zdravico z enim požirkom.',
+ 'Izmisli si zmagovalni ples. Dve sekundi sta dovolj.',
+ 'Igralec na levi ti izbere nov vzdevek do naslednje poteze.',
+ 'Tarči povej kompliment. Bodi prepričljiv.',
+ 'Izberi nekoga, da napove tvoj naslednji zadetek.',
+ 'Naslednji igralec si lahko izbere požirek ali zdravico.',
+ 'Održi govor, kot da si pravkar zadel 180.',
+ 'Določi, kdo bo komentiral naslednjo potezo.',
+ 'Z roko zariši svoj namišljeni popolni met.',
+ 'Izberi nekoga za dvoboj v strmenju.',
+ 'Nominiraj najboljši izgovor večera.'
+];
+
+let sideGame = null;
+
+function selectGameType() {
+ const definition = SIDE_GAMES[$('gameType').value];
+ $('x01Options').hidden = !!definition;
+ $('gameTypeHelp').hidden = !definition;
+ $('gameTypeHelp').textContent = definition?.help ?? '';
+ const players = $('playerCount');
+ players.querySelector('[value="doubles"]').disabled = !!definition;
+ players.querySelector('[value="1"]').disabled = definition===SIDE_GAMES.party;
+ if (players.selectedOptions[0]?.disabled) players.value = '2';
+ renderPlayerInputs();
+}
+
+function startSelectedGame() {
+ const type = $('gameType').value;
+ if (type==='x01') { startGame(); return; }
+ const names = Array.from({length:setupPlayerCount()},(_,i)=>$('pname'+i).value.trim());
+ if (names.some(name=>!name) || new Set(names.map(nicknameKey)).size!==names.length) {
+  toast('Za vsakega igralca izberi drug vzdevek.');
+  return;
+ }
+ if (type==='party' && names.length<2) { toast('Za žur izberi vsaj dva igralca.'); return; }
+ startSideGame(type,names);
+}
+
+function startSideGame(type,names) {
+ stopCamera();
+ sideGame = {type,names,current:0,turn:[],mode:'S',progress:names.map(()=>0),
+  attempts:names.map(()=>0),winner:null,lastVisit:null,record:null};
+ showScreen('sideGame');
+ window.scrollTo(0,0);
+ renderSideGame();
+}
+
+function replaySideGame() {
+ startSideGame(sideGame.type,sideGame.names);
+}
+
+function leaveSideGame() {
+ if (sideGame.winner===null && (sideGame.lastVisit || sideGame.turn.length) &&
+  !confirm('Končam to igro in se vrnem na nastavitve?')) return;
+ sideGame = null;
+ showScreen('setup');
+ renderPlayerInputs();
+ window.scrollTo(0,0);
+}
+
+function sideTargetLabel(target) {
+ if (!target) return '';
+ return target.m ? dart(target.n,target.m).label : String(target.n);
+}
+
+function sideProgressAfter(turn) {
+ const targets = SIDE_GAMES[sideGame.type].targets;
+ let progress = sideGame.progress[sideGame.current], count = 0;
+ for (const hit of turn) {
+  const target = targets[progress];
+  if (!target) break;
+  count++;
+  if (hit.n===target.n && (!target.m || hit.m===target.m)) progress++;
+ }
+ return {progress,count};
+}
+
+function partyTask(hit) {
+ if (hit.n===25) return hit.m==='D' ? 'BULL! Vsi razen metalca lahko naredijo požirek.' : 'Skupinska zdravica! Vsi lahko naredijo požirek.';
+ if (hit.n===20) return sideGame.names.some(name=>nicknameKey(name)==='kiko') ?
+  'Kiko lahko naredi požirek. Tarča je tako odločila. 😄' : 'Metalec izbere, kdo lahko naredi požirek.';
+ return PARTY_TASKS[hit.n];
+}
+
+function setSideMode(mode) {
+ sideGame.mode = mode;
+ renderSideGame();
+}
+
+function addSideDart(n,m) {
+ if (!sideGame || sideGame.winner!==null || sideGame.turn.length>=3) return;
+ const targets = SIDE_GAMES[sideGame.type].targets;
+ if (targets && sideProgressAfter(sideGame.turn).progress===targets.length) return;
+ sideGame.turn.push(dart(n,m));
+ renderSideGame();
+}
+
+function undoSideDart() {
+ sideGame.turn.pop();
+ renderSideGame();
+}
+
+function recordSoloBest(attempts) {
+ const key = 'dartvision-solo-v1:'+sideGame.type+':'+nicknameKey(sideGame.names[0]);
+ try {
+  const previous = Number(localStorage.getItem(key));
+  const best = previous>0 ? Math.min(previous,attempts) : attempts;
+  localStorage.setItem(key,String(best));
+  return {best,improved:!previous || attempts<previous};
+ } catch(e) { return null; }
+}
+
+function confirmSideTurn() {
+ if (!sideGame || sideGame.winner!==null || !sideGame.turn.length) return;
+ const {current,turn,names,type} = sideGame;
+ const targets = SIDE_GAMES[type].targets;
+ if (targets) {
+  const {progress,count} = sideProgressAfter(turn);
+  sideGame.progress[current] = progress;
+  sideGame.attempts[current] += count;
+  if (progress===targets.length) {
+   sideGame.winner = current;
+   if (names.length===1) sideGame.record = recordSoloBest(sideGame.attempts[current]);
+  }
+ }
+ sideGame.lastVisit = {name:names[current],turn};
+ if (sideGame.winner===null) sideGame.current = (current+1)%names.length;
+ sideGame.turn = [];
+ sideGame.mode = 'S';
+ renderSideGame();
+}
+
+function renderSideGame() {
+ const {title,targets} = SIDE_GAMES[sideGame.type];
+ const {names,current,winner,mode,turn,lastVisit,record} = sideGame;
+ const finished = winner!==null;
+ const party = !targets;
+ const preview = party ? null : sideProgressAfter(turn);
+ const name = names[current];
+ $('sideTitle').textContent = title;
+ $('sideProgress').hidden = party;
+ $('sideProgress').innerHTML = party ? '' : names.map((player,i)=>
+  `<div class="player-card ${i===current?'current':''}"><b>${esc(player)}</b>
+   <div class="note">${sideGame.progress[i]} / ${targets.length} tarč · ${sideGame.attempts[i]} puščic</div></div>`).join('');
+ const goal = party ? 'Na vrsti' : finished ? 'Zaključeno' : preview.progress===targets.length ? 'Potrdi zaključek' : 'Naslednja tarča';
+ const detail = party ? name : finished ? `${names[winner]} · ${sideGame.attempts[winner]} puščic` :
+  preview.progress===targets.length ? name : sideTargetLabel(targets[preview.progress]);
+ $('sideGoal').innerHTML = `<div class="eyebrow">${goal}</div><strong>${esc(detail)}</strong>`+
+  (party || finished ? '' : `<div class="note">Na vrsti ${esc(name)}</div>`);
+ $('sidePending').hidden = finished;
+ $('sidePending').innerHTML = [0,1,2].map(i=>`<div class="dart-box"><small>MET ${i+1}</small><b>${turn[i]?dartDisplayLabel(turn[i]):'–'}</b></div>`).join('');
+ $('sideConfirm').parentElement.hidden = finished;
+ $('sideConfirm').disabled = $('sideUndo').disabled = !turn.length;
+ $('sideInput').hidden = finished;
+ $('sideModes').hidden = party;
+ $('sideModes').innerHTML = party ? '' : [['S','Enojno'],['D','Dvojno'],['T','Trojno']].map(([value,label])=>
+  `<button class="secondary" aria-pressed="${mode===value}" onclick="setSideMode('${value}')">${label}</button>`).join('');
+ const locked = turn.length===3 || (!party && preview.progress===targets.length);
+ const button = (n,m,label)=>`<button class="secondary" onclick="addSideDart(${n},'${m}')" ${locked?'disabled':''}>${label}</button>`;
+ $('sidePad').innerHTML = Array.from({length:20},(_,i)=>button(i+1,mode,party?i+1:mode+(i+1))).join('');
+ $('sideSpecial').innerHTML = button(0,'MISS','Deblo')+button(25,'S','25')+button(25,'D','BULL');
+ $('sideReplay').hidden = !finished;
+ $('sideResult').innerHTML = party && lastVisit ?
+  `<h2>Naloge za potezo · ${esc(lastVisit.name)}</h2><ul>${lastVisit.turn.map(hit=>
+   `<li><b>${dartDisplayLabel(hit)}</b> · ${partyTask(hit)}</li>`).join('')}</ul>` :
+  record ? `<p><b>${record.improved?'Nov osebni rekord':'Osebni rekord'}</b> · ${record.best} puščic</p>` : '';
 }
 
 function finish(d,rule) {
@@ -1570,7 +1811,8 @@ function renderLeaderboard() {
   $('historicalNote').hidden = !records.some(record=>Array.isArray(record.historicalSummary));
   const metric = $('leaderMetric').value;
   const bestMetric = ['turns','darts','time'].includes(metric);
-  const formats = START_SCORES.flatMap(start=>
+  const scores = [...START_SCORES,...LEGACY_START_SCORES.filter(start=>records.some(record=>record.start===start))].sort((a,b)=>a-b);
+  const formats = scores.flatMap(start=>
    Object.entries(RULE_NAMES).map(([rule,label])=>[`${start} ${rule}`,`${start} · ${label}`]));
   const filter = $('leaderFormat');
   setSelectOptions(filter, bestMetric ? formats : [['','Vsi formati'],...formats], bestMetric?'501 double':'');
@@ -1742,7 +1984,7 @@ function saveGame(show=false) {
 */
 function restoreGame(raw) {
  const g = JSON.parse(raw);
- if (!g || !START_SCORES.includes(g.start) ||
+ if (!g || (!START_SCORES.includes(g.start) && !LEGACY_START_SCORES.includes(g.start)) ||
   !['single','double','master'].includes(g.rule) ||
   !Array.isArray(g.players) || !g.players.length || g.players.length>8 ||
   !Number.isInteger(g.current) || g.current<0 || g.current>=g.players.length ||
@@ -2987,7 +3229,7 @@ $('labActual').addEventListener('change',()=>{
  $('labRecord').disabled=!$('labActual').value;
 });
 setSelectOptions($('startScore'),START_SCORES.map(score=>[String(score),String(score)]),'501');
-renderPlayerInputs();
+selectGameType();
 const testFragment = '#frc-testna-soba';
 try {
  if (location.hash===testFragment) localStorage.setItem(TEST_ACCESS_KEY,'1');
