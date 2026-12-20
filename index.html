@@ -210,6 +210,7 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 #kikoWelcome button{width:100%}
 .profile-settings{margin-top:14px}
 .profile-settings summary{cursor:pointer;color:var(--muted);padding:8px 0}
+#selfieVideo{transform:scaleX(-1)}
 .selfie-preview{width:min(100%,240px);aspect-ratio:1;object-fit:cover;border-radius:12px;background:#0f1511}
 .winner-dialog{width:min(92vw,480px);max-height:90dvh;overflow:auto;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:20px;text-align:center}
 .winner-dialog::backdrop{background:#000b}
@@ -448,7 +449,7 @@ body:has(.winner-dialog[open]){overflow:hidden}
     <span id="cameraStatus" role="status">Kamera je izklopljena.</span>
    </div>
    <div class="actions">
-    <button onclick="startCamera()">VKLOPI KAMERO</button>
+    <button id="startCameraBtn" onclick="startCamera()">VKLOPI KAMERO</button>
     <button class="secondary" onclick="switchCamera()">ZAMENJAJ KAMERO</button>
     <button class="secondary" onclick="stopCamera()">IZKLOPI</button>
    </div>
@@ -479,7 +480,7 @@ body:has(.winner-dialog[open]){overflow:hidden}
     <div id="candidatePanel" hidden>
      <p class="note">
       Na zamrznjeni sliki tapni <b>dejansko mesto vboda</b>.
-      Če so prikazani gumbi, označujejo konce spremenjenega območja.
+      Pred potrditvijo preveri, ali oznaka kaže konico puščice.
      </p>
      <div class="actions" id="endpointButtons"></div>
      <p id="selectedHit" aria-live="polite"></p>
@@ -890,13 +891,14 @@ async function encodeAvatar(file) {
  }
 }
 
-function avatarImageData(source,width,height) {
+function avatarImageData(source,width,height,mirror=false) {
  const side = Math.min(width,height);
  if (!side) throw Error('Fotografija ni veljavna.');
  const size = Math.min(side,384);
  const canvas = document.createElement('canvas');
  canvas.width = canvas.height = size;
  const ctx = canvas.getContext('2d',{alpha:false});
+ if (mirror) { ctx.translate(size,0); ctx.scale(-1,1); }
  ctx.drawImage(source,(width-side)/2,(height-side)/2,side,side,0,0,size,size);
  return canvas.toDataURL('image/jpeg',.82);
 }
@@ -963,7 +965,7 @@ async function openSelfieCamera() {
 function takeSelfie() {
  const video = $('selfieVideo');
  if (!selfieStream || video.readyState<2 || !video.videoWidth || !video.videoHeight) return;
- try { capturedSelfie = avatarImageData(video,video.videoWidth,video.videoHeight); }
+ try { capturedSelfie = avatarImageData(video,video.videoWidth,video.videoHeight,true); }
  catch(e) { $('selfieHint').textContent = 'Selfija ni bilo mogoče posneti. Poskusi znova.'; return; }
  stopSelfieCamera();
  const preview = $('selfiePhoto');
@@ -2537,7 +2539,7 @@ function photoDifference(reference,gray) {
  return {mask,shaftMask,changed,rawCount};
 }
 
-function estimatePhotoTip(components) {
+function estimateTip(components,edgeInset) {
  const candidates=[];
  for (const c of components) {
   if (c.elongation<5 || c.length<20) continue;
@@ -2546,9 +2548,9 @@ function estimatePhotoTip(components) {
    return {point,radius:Math.hypot(p.x,p.y)};
   }).sort((a,b)=>a.radius-b.radius);
   if (ends[0].radius<=170 && ends[1].radius>=175 && ends[1].radius-ends[0].radius>=22) {
-   // Move three pixels back from the dilated mask edge toward the shaft.
+   // Only the photo mask is dilated. Live endpoints need no inset.
    const a=ends[0].point,b=ends[1].point;
-   const t=3/Math.hypot(b.x-a.x,b.y-a.y);
+   const t=edgeInset/Math.max(1,Math.hypot(b.x-a.x,b.y-a.y));
    candidates.push({x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t});
   }
  }
@@ -2664,6 +2666,8 @@ function updateMonitorButton() {
 
 async function startCamera() {
  stopCamera();
+ $('startCameraBtn').disabled=true;
+ $('cameraStatus').textContent='Odpiram kamero …';
  const session=cameraSession;
  let acquired=null;
  try {
@@ -2683,6 +2687,15 @@ async function startCamera() {
   }
 
   stream=acquired;
+  const track=acquired.getVideoTracks()[0];
+  if (track.getCapabilities?.().focusMode?.includes('continuous')) {
+   try { await track.applyConstraints({advanced:[{focusMode:'continuous'}]}); }
+   catch(e) { /* Some Android cameras advertise focus modes they cannot set. */ }
+  }
+  if (session!==cameraSession) {
+   acquired.getTracks().forEach(track=>track.stop());
+   return;
+  }
   const video=$('liveVideo');
   video.srcObject=stream;
   video.hidden=false;
@@ -2693,7 +2706,9 @@ async function startCamera() {
 
   configureFrame(video.videoWidth,video.videoHeight);
   $('cameraDot').classList.add('live');
-  $('cameraStatus').textContent='Kamera deluje. Ob premiku telefona ponovi kalibracijo.';
+  const facing=track.getSettings?.().facingMode;
+  const lens=facing==='user'?'Sprednja kamera':facing==='environment'?'Zadnja kamera':'Kamera';
+  $('cameraStatus').textContent=`${lens} · ${video.videoWidth} × ${video.videoHeight}. Po premiku ponovi kalibracijo.`;
   setDetectionMessage('Kalibriraj tarčo.','Označi štiri točke na obroču in sredino BULL-a.');
 
   for (const track of stream.getVideoTracks()) {
@@ -2727,6 +2742,7 @@ function configureFrame(width,height) {
 
 function stopCamera() {
  cameraSession++;
+ $('startCameraBtn').disabled=false;
  labUpload++;
  labPhoto=labEmptyPhoto=null;
  labPhotoTransform=null;
@@ -2757,7 +2773,7 @@ function stopCamera() {
 
 async function switchCamera() {
  cameraFacing=cameraFacing==='environment'?'user':'environment';
- if (stream) await startCamera();
+ if ($('startCameraBtn').disabled) await startCamera();
  else toast(cameraFacing==='environment'?'Izbrana je zadnja kamera.':'Izbrana je sprednja kamera.');
 }
 
@@ -3017,10 +3033,19 @@ function manualDetection() {
  To pomaga pri osvetlitvi, ne odpravlja pa senc ali premika kamere.
 */
 function brightnessOffset(a,b) {
- const samples=[];
- for (let i=0;i<a.length;i+=23) if (roi[i]) samples.push(b[i]-a[i]);
- samples.sort((x,y)=>x-y);
- return samples.length?samples[samples.length>>1]:0;
+ // Differences between two 8-bit pixels range from -255 to 255.
+ const histogram=new Uint32Array(511);
+ let count=0;
+ for (let i=0;i<a.length;i+=23) if (roi[i]) {
+  histogram[b[i]-a[i]+255]++;
+  count++;
+ }
+ let cumulative=0;
+ for (let i=0;i<histogram.length;i++) {
+  cumulative+=histogram[i];
+  if (cumulative>count/2) return i-255;
+ }
+ return 0;
 }
 
 function changedFraction(a,b,threshold) {
@@ -3115,7 +3140,9 @@ function inspectFrame(image,gray,photoDiff=null) {
  if (!proposal && !manualRequested) return false;
  const endpoints=proposal ? [proposal.first,proposal.last] : [];
 
- const tip=photoDiff && !obstructed && estimatePhotoTip(componentsFrom(photoDiff.shaftMask));
+ let tip=null;
+ if (photoDiff && !obstructed) tip=estimateTip(componentsFrom(photoDiff.shaftMask),3);
+ else if (proposal) tip=estimateTip([proposal],0);
  pending={gray,components:components.slice(0,8),endpoints,selected:null,tip};
  if (labMode) showLabPrediction(endpoints,obstructed,(100*diff.rawCount/roiCount).toFixed(1),tip);
  frozen=image;
@@ -3126,16 +3153,26 @@ function inspectFrame(image,gray,photoDiff=null) {
  $('endpointButtons').innerHTML=endpoints.map((_,i)=>
   `<button class="secondary tiny" onclick="chooseEndpoint(${i})">KONEC OBMOČJA ${i+1}</button>`
  ).join('');
- if (proposal || tip) {
+ if (tip && !labMode) {
+  const labels=tipLabels(tip).map(label=>label==='MISS'?'Deblo':label);
+  $('endpointButtons').insertAdjacentHTML('afterbegin',
+   '<button class="tiny" onclick="chooseTip()">PREVERI VBOD</button>');
+  setDetectionMessage('Možen vbod · '+labels.join(' / '),
+   'Preveri označeno konico. Če je označen rep, tapni pravi vbod na sliki.');
+ } else if (proposal || tip) {
   setDetectionMessage('Kandidat za nov met.','Na sliki označi dejansko mesto vboda in preveri zadetek.');
  } else {
   setDetectionMessage('Ročni pregled slike.',
    labMode?'Označi vidni vbod ali izberi dejanski zadetek za zapis preizkusa.':
-   'Če vidiš vbod nove puščice, ga označi. Zgrešen met ali odboj vnesi kot MISS v zavihku Igra.');
+   'Če vidiš vbod nove puščice, ga označi. Zgrešen met ali odboj vnesi kot Deblo v zavihku Igra.');
  }
  if (!labMode) renderGame();
  drawBoard();
  return true;
+}
+
+function chooseTip() {
+ if (pending?.tip) selectPoint(pending.tip.x,pending.tip.y,'Ocena vboda');
 }
 
 function chooseEndpoint(index) {
@@ -3289,7 +3326,7 @@ function animationLoop(time) {
 
 document.addEventListener('visibilitychange',()=>{
  resetStability();
- if (document.hidden && selfieStream) {
+ if (document.hidden && $('openSelfieBtn').disabled) {
   stopSelfieCamera();
   $('selfiePhoto').hidden = !capturedSelfie;
   $('selfieHint').textContent = 'Kamera je zaprta. Za selfie jo odpri znova.';
