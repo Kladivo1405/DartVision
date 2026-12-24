@@ -211,6 +211,16 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 .profile-settings{margin-top:14px}
 .profile-settings summary{cursor:pointer;color:var(--muted);padding:8px 0}
 #selfieVideo{transform:scaleX(-1)}
+#babyFrame{position:relative;overflow:hidden}
+#babyPreview{display:block;width:100%;height:100%}
+#babyFrame::before,#babyFrame::after{
+ content:"";position:absolute;top:42%;width:17%;aspect-ratio:1;border:1px dashed #fffc;
+ border-radius:50%;transform:translate(-50%,-50%);box-shadow:0 0 2px #0006;pointer-events:none
+}
+#babyFrame::before{left:35.5%}
+#babyFrame::after{left:64.5%}
+#babyControl{display:flex;align-items:center;gap:8px;min-height:44px}
+#babyFilter{width:22px;height:22px;accent-color:var(--green)}
 .selfie-preview{width:min(100%,240px);aspect-ratio:1;object-fit:cover;border-radius:12px;background:#0f1511}
 .winner-dialog{width:min(92vw,480px);max-height:90dvh;overflow:auto;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:20px;text-align:center}
 .winner-dialog::backdrop{background:#000b}
@@ -323,6 +333,10 @@ body:has(.winner-dialog[open]){overflow:hidden}
    </div>
    <div class="field">
     <button class="secondary" type="button" id="openSelfieBtn" onclick="openSelfieCamera()">DODAJ SLIKO</button>
+    <label id="babyControl" hidden><input id="babyFilter" type="checkbox" checked onchange="updateSelfieFilter()"> Baby face 👶</label>
+    <div id="babyFrame" class="selfie-preview" hidden>
+     <canvas id="babyPreview" width="384" height="384" aria-label="Predogled filtra Baby face"></canvas>
+    </div>
     <video id="selfieVideo" class="selfie-preview" autoplay muted playsinline hidden></video>
     <img id="selfiePhoto" class="selfie-preview" alt="Posneti selfie" hidden>
     <button type="button" id="takeSelfieBtn" onclick="takeSelfie()" disabled hidden>POSNEMI SELFIE</button>
@@ -907,7 +921,86 @@ function refreshSelfieForm() {
  $('savePlayerBtn').disabled = !$('newNickname').value.trim() || !capturedSelfie || $('openSelfieBtn').disabled;
 }
 
+let selfieTimer;
+let babyMap;
+
+// Precompute an inverse warp once so each live frame only needs pixel sampling.
+function buildBabyMap(size) {
+ const offsets=new Uint32Array(size*size);
+ const weights=new Float32Array(size*size*2);
+ for (let y=0;y<size;y++) for (let x=0;x<size;x++) {
+  const i=y*size+x;
+  let sx=x,sy=y;
+  const direction=x<size/2 ? -1 : 1;
+  function warp(cx,cy,rx,ry,strength) {
+   const dx=sx-cx*size,dy=sy-cy*size;
+   const falloff=Math.max(0,1-(dx/(rx*size))**2-(dy/(ry*size))**2);
+   sx-=dx*strength*falloff*falloff;
+   sy-=dy*strength*falloff*falloff;
+  }
+  warp(.5+direction*.17,.61,.23,.21,.23);
+  warp(.5+direction*.145,.42,.144,.13,.43);
+  warp(.5,.57,.10,.10,-.18);
+  const left=Math.min(size-2,Math.floor(sx)),top=Math.min(size-2,Math.floor(sy));
+  offsets[i]=(top*size+left)*4;
+  weights[2*i]=sx-left;
+  weights[2*i+1]=sy-top;
+ }
+ return {offsets,weights};
+}
+
+function drawBabyFrame() {
+ const video=$('selfieVideo'),canvas=$('babyPreview');
+ if (video.readyState<2) return;
+ const size=canvas.width,side=Math.min(video.videoWidth,video.videoHeight);
+ const ctx=canvas.getContext('2d',{willReadFrequently:true});
+ ctx.save();
+ ctx.translate(size,0);
+ ctx.scale(-1,1);
+ ctx.drawImage(video,(video.videoWidth-side)/2,(video.videoHeight-side)/2,side,side,0,0,size,size);
+ ctx.restore();
+ babyMap ??= buildBabyMap(size);
+ const {offsets,weights}=babyMap;
+ const src=ctx.getImageData(0,0,size,size).data;
+ const frame=ctx.createImageData(size,size);
+ for (let i=0;i<offsets.length;i++) {
+  const start=offsets[i],fx=weights[i*2],fy=weights[i*2+1];
+  for (let channel=0;channel<3;channel++) {
+   const a=start+channel,b=a+size*4;
+   const top=src[a]*(1-fx)+src[a+4]*fx;
+   const bottom=src[b]*(1-fx)+src[b+4]*fx;
+   frame.data[i*4+channel]=top*(1-fy)+bottom*fy;
+  }
+  frame.data[i*4+3]=255;
+ }
+ ctx.putImageData(frame,0,0);
+ for (const x of [.30,.70]) {
+  const blush=ctx.createRadialGradient(x*size,.59*size,0,x*size,.59*size,.105*size);
+  blush.addColorStop(0,'rgba(255,76,122,.35)');
+  blush.addColorStop(1,'rgba(255,76,122,0)');
+  ctx.fillStyle=blush;
+  ctx.fillRect(0,0,size,size);
+ }
+}
+
+function updateSelfieFilter() {
+ clearInterval(selfieTimer);
+ const enabled=$('babyFilter').checked;
+ $('selfieVideo').hidden=enabled;
+ $('babyFrame').hidden=!enabled;
+ if (enabled) {
+  drawBabyFrame();
+  selfieTimer=setInterval(drawBabyFrame,70);
+ }
+ $('selfieHint').textContent=enabled ?
+  'Poravnaj oči s krogoma. Kroga se na sliki ne bosta videla.' :
+  'Poglej v sprednjo kamero in pritisni Posnemi selfie.';
+}
+
 function stopSelfieCamera() {
+ clearInterval(selfieTimer);
+ $('babyControl').hidden=true;
+ $('babyFrame').hidden=true;
  selfieRequest++;
  if (selfieStream) selfieStream.getTracks().forEach(track=>track.stop());
  selfieStream = null;
@@ -952,7 +1045,8 @@ async function openSelfieCamera() {
   if (request!==selfieRequest) return;
   $('takeSelfieBtn').hidden = false;
   $('takeSelfieBtn').disabled = false;
-  hint.textContent = 'Poglej v sprednjo kamero in pritisni Posnemi selfie.';
+  $('babyControl').hidden=false;
+  updateSelfieFilter();
  } catch(e) {
   if (request!==selfieRequest) return;
   stopSelfieCamera();
@@ -965,7 +1059,10 @@ async function openSelfieCamera() {
 function takeSelfie() {
  const video = $('selfieVideo');
  if (!selfieStream || video.readyState<2 || !video.videoWidth || !video.videoHeight) return;
- try { capturedSelfie = avatarImageData(video,video.videoWidth,video.videoHeight,true); }
+ try {
+  capturedSelfie = $('babyFilter').checked ? $('babyPreview').toDataURL('image/jpeg',.82) :
+   avatarImageData(video,video.videoWidth,video.videoHeight,true);
+ }
  catch(e) { $('selfieHint').textContent = 'Selfija ni bilo mogoče posneti. Poskusi znova.'; return; }
  stopSelfieCamera();
  const preview = $('selfiePhoto');
