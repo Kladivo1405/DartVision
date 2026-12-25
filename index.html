@@ -237,6 +237,11 @@ body:has(.winner-dialog[open]){overflow:hidden}
 .king-card h2{color:var(--green);font-size:clamp(23px,6vw,32px);margin:2px 0 12px}
 .king-card .profile-avatar{width:128px;height:128px;font-size:42px;border:2px solid var(--green)}
 .king-name{font-size:clamp(22px,6vw,30px);font-weight:900;margin:8px 0 3px;overflow-wrap:anywhere}
+#playTab .scoreboard.three-pairs{grid-template-columns:repeat(3,minmax(0,1fr))}
+#playTab .three-pairs .doubles-score{padding:3px;min-width:0}
+#playTab .three-pairs .player-card{display:block;min-width:0;overflow-wrap:anywhere}
+#playTab .three-pairs .mini{font-size:10px}
+#playTab .three-pairs .player-counts{display:none}
 .doubles-score{display:grid;gap:6px;padding:8px}
 .doubles-score>strong{font-size:clamp(24px,6vw,36px);line-height:1;color:var(--green)}
 .doubles-score .player-card{min-height:0}
@@ -320,6 +325,7 @@ body:has(.winner-dialog[open]){overflow:hidden}
     <option value="1">1</option><option selected>2</option><option>3</option><option>4</option>
     <option>5</option><option>6</option><option>7</option><option>8</option>
     <option value="doubles">Dvojice · 2 proti 2</option>
+    <option value="threePairs">Tri dvojice · 2 proti 2 proti 2</option>
    </select>
   </div>
   <div class="field">
@@ -1072,12 +1078,23 @@ function takeSelfie() {
  $('selfieHint').textContent = 'Selfie je pripravljen.';
 }
 
-function teamName(index) {
- return index%2===0 ? 'Ekipa A' : 'Ekipa B';
+function setupTeams() {
+ const mode = $('playerCount').value;
+ if (mode==='threePairs') return 3;
+ return mode==='doubles' ? 2 : 0;
+}
+
+function teamName(index,teams) {
+ return 'Ekipa '+ 'ABC'[index%teams];
 }
 
 function setupPlayerCount() {
- return $('playerCount').value==='doubles' ? 4 : Number($('playerCount').value);
+ return setupTeams()*2 || Number($('playerCount').value);
+}
+
+// Players are ordered A1, B1, C1, A2, B2, C2 for three pairs.
+function partnerIndex(index,players) {
+ return (index+players.length/2)%players.length;
 }
 
 function renderPlayerInputs() {
@@ -1091,8 +1108,8 @@ function renderPlayerInputs() {
    const set = new Set(selectedPlayers.filter((_,slot)=>slot!==i && slot<setupPlayerCount()).map(nicknameKey));
    const choices = names.filter(name=>!set.has(nicknameKey(name)) || nicknameKey(name)===nicknameKey(selectedPlayers[i] || ''));
    const options = choices.map(name=>`<option value="${esc(name)}"${nicknameKey(name)===nicknameKey(selectedPlayers[i] || '')?' selected':''}>${esc(name)}</option>`);
-   const label = $('playerCount').value==='doubles' ? `${teamName(i)} · igralec ${Math.floor(i/2)+1}` : `Igralec ${i+1}`;
-   return `<div>${$('playerCount').value==='doubles' ? `<label for="pname${i}">${label}</label>` : ''}<div class="player-choice">${avatarMarkup(selectedPlayers[i] || '')}<select id="pname${i}" aria-label="${label}" onchange="chooseRosterPlayer(${i},this)">
+   const label = setupTeams() ? `${teamName(i,setupTeams())} · igralec ${Math.floor(i/setupTeams())+1}` : `Igralec ${i+1}`;
+   return `<div>${setupTeams() ? `<label for="pname${i}">${label}</label>` : ''}<div class="player-choice">${avatarMarkup(selectedPlayers[i] || '')}<select id="pname${i}" aria-label="${label}" onchange="chooseRosterPlayer(${i},this)">
     <option value="">Izberi igralca ${i+1}</option>${options.join('')}<option value="">+ Dodaj novega igralca</option>
    </select></div></div>`;
   }
@@ -1256,7 +1273,7 @@ function selectGameType() {
  $('gameTypeHelp').hidden = !definition;
  $('gameTypeHelp').textContent = definition?.help ?? '';
  const players = $('playerCount');
- players.querySelector('[value="doubles"]').disabled = !!definition;
+ for (const mode of ['doubles','threePairs']) players.querySelector(`[value="${mode}"]`).disabled = !!definition;
  players.querySelector('[value="1"]').disabled = definition===SIDE_GAMES.party;
  if (players.selectedOptions[0]?.disabled) players.value = '2';
  renderPlayerInputs();
@@ -1527,7 +1544,7 @@ function startGame(test = false, quick = false) {
  if (test) regularGameBeforeTest = game;
  else archiveSavedWinner();
  game = {
-  test, doubles:$('playerCount').value==='doubles', recordId: newRecordId(), startedAt: Date.now(),
+  test, doubles:!!setupTeams(), recordId: newRecordId(), startedAt: Date.now(),
   version:4,start,rule:$('outRule').value,
   players:names.map(name => ({name,score:test && quick ? 40 : start,darts:0,points:0,turns:0,history:[]})),
   current:0,throws:[],history:[],winner:null,places:[],podiumPending:false
@@ -1604,7 +1621,7 @@ function confirmTurn() {
   bust:state.bust,win:state.win
  };
  p.score = state.remaining;
- if (game.doubles) game.players[(game.current+2)%4].score = state.remaining;
+ if (game.doubles) game.players[partnerIndex(game.current,game.players)].score = state.remaining;
  p.points += state.bust ? 0 : state.total;
  p.darts += state.count;
  p.turns++;
@@ -1620,8 +1637,10 @@ function confirmTurn() {
  if (state.win) {
   game.places.push(game.current);
   game.finishedAt ??= Date.now();
-  game.podiumPending = !game.doubles;
-  if (game.doubles || game.places.length===game.players.length) {
+  const complete = game.doubles ? game.places.length===game.players.length/2-1 :
+   game.places.length===game.players.length;
+  game.podiumPending = !complete;
+  if (complete) {
    game.winner = game.players[game.places[0]].name;
   }
   saveGame(false);
@@ -1638,10 +1657,15 @@ function confirmTurn() {
  toast(state.bust ? 'BUST! Rezultat ostane enak.' : 'Rezultat potrjen.');
 }
 
-function advanceUnplacedPlayer() {
+function nextUnplaced(players,current) {
  do {
-  game.current = (game.current+1) % game.players.length;
- } while (game.players[game.current].score===0);
+  current = (current+1) % players.length;
+ } while (players[current].score===0);
+ return current;
+}
+
+function advanceUnplacedPlayer() {
+ game.current = nextUnplaced(game.players,game.current);
 }
 
 function dartDisplayLabel(d) {
@@ -1680,14 +1704,16 @@ function renderGame() {
    ${!game.doubles && player.score===0?`<div class="tag">${game.places.indexOf(i)+1}. MESTO</div>`:active?'<div class="tag">● NA VRSTI</div>':''}
   </div>`;
  });
- $('scoreboard').innerHTML = game.doubles ? [0,1].map(i=>`
+ const teams = game.players.length/2;
+ $('scoreboard').classList.toggle('three-pairs',game.doubles && teams===3);
+ $('scoreboard').innerHTML = game.doubles ? Array.from({length:teams},(_,i)=>`
   <div class="card doubles-score">
-   <div class="eyebrow">${teamName(i)}</div>
-   <strong>${game.players[i].score}</strong>
-   ${playerCards[i]}${playerCards[i+2]}
+   <div class="eyebrow">${teamName(i,teams)}</div>
+   <strong>${game.players[i].score===0?'1. mesto':game.players[i].score}</strong>
+   ${playerCards[i]}${playerCards[i+teams]}
   </div>`).join('') : playerCards.join('');
  $('turnLabel').textContent = `IGRALEC ${game.current+1} / ${game.players.length}`;
- $('turnTitle').textContent = game.doubles ? `${p.name} · ${teamName(game.current)}` : p.name;
+ $('turnTitle').textContent = game.doubles ? `${p.name} · ${teamName(game.current,teams)}` : p.name;
  $('dartRow').innerHTML = dartsMarkup(true);
  $('cameraDarts').innerHTML = dartsMarkup(true);
  $('turnTotal').textContent = state.bust ? 'BUST — rezultat ostane enak' :
@@ -1867,7 +1893,7 @@ function summarizePlayers(records, format = '') {
    if (Number.isInteger(player.bestVisit) && player.bestVisit>=0 && player.bestVisit<=180)
     summary.visit = Math.max(summary.visit ?? 0, player.bestVisit);
    if (player.darts) summary.peak = Math.max(summary.peak ?? 0,player.points*3/player.darts);
-   if (i!==record.winner && !(record.doubles===true && i%2===record.winner%2)) { summary.losses++; return; }
+   if (i!==record.winner && !(record.doubles===true && i===partnerIndex(record.winner,record.players))) { summary.losses++; return; }
    summary.wins++;
    if (record.doubles!==true) mergeBest(summary,record.start,record.rule,player.turns,player.darts,record.seconds);
   });
@@ -1912,11 +1938,13 @@ function headToHead(records, first, second) {
   const keys = record.players.map(p=>nicknameKey(p.name));
   if (!keys.includes(first) || !keys.includes(second)) continue;
   if (record.doubles===true) {
-   const a = keys.indexOf(first)%2, b = keys.indexOf(second)%2;
+   const teams = keys.length/2;
+   const a = keys.indexOf(first)%teams, b = keys.indexOf(second)%teams;
    if (a===b) continue;
    result.shared++;
-   if (a===record.winner%2) result.first++;
-   else result.second++;
+   if (a===record.winner%teams) result.first++;
+   else if (b===record.winner%teams) result.second++;
+   else result.other++;
    continue;
   }
   result.shared++;
@@ -2062,14 +2090,22 @@ function showWinner() {
  $('testWinnerStatus').hidden = !game.test;
  $('winnerAvatar').innerHTML = avatarMarkup(winner.name);
  if (game.doubles) {
-  const partner = game.players[(game.places[0]+2)%4];
-  const opponents = game.players.filter((_,i)=>i%2!==game.places[0]%2);
-  $('winnerName').textContent = `${teamName(game.places[0])} zmaga · ${winner.name} in ${partner.name}!`;
+  const teams = game.players.length/2;
+  const partner = game.players[partnerIndex(game.places[0],game.players)];
+  const placed = game.places.slice(1).map(index=>index%teams);
+  const remaining = Array.from({length:teams},(_,i)=>i).filter(i=>game.players[i].score>0)
+   .sort((a,b)=>game.players[a].score-game.players[b].score);
+  $('winnerName').textContent = `${teamName(game.places[0],teams)} zmaga · ${winner.name} in ${partner.name}!`;
   $('winnerAvatar').innerHTML = avatarMarkup(winner.name)+avatarMarkup(partner.name);
-  $('winnerRows').innerHTML = `<li><strong>2.</strong><b>${esc(opponents.map(p=>p.name).join(' in '))}</b>
-   <span class="note placement-detail">${opponents[0].score} točk ostane</span></li>`;
-  $('winnerNote').hidden = true;
-  $('continuePlacesBtn').hidden = true;
+  $('winnerRows').innerHTML = [...placed,...remaining].map((i,rank)=>{
+   const player = game.players[i];
+   const names = player.name+' in '+game.players[i+teams].name;
+   return `<li><strong>${rank+2}.</strong><b>${esc(names)}</b>
+    <span class="note placement-detail">${player.score===0?'Zaključila':player.score+' točk ostane'}</span></li>`;
+  }).join('');
+  $('winnerNote').hidden = remaining.length<2;
+  $('winnerNote').textContent = 'Preostali dvojici sta razvrščeni po preostalih točkah.';
+  $('continuePlacesBtn').hidden = !!game.winner;
   if (!$('winnerDialog').open) $('winnerDialog').showModal();
   return;
  }
@@ -2228,30 +2264,34 @@ function restoreGame(raw) {
 }
 
 function restoreDoubles(g) {
- if (g.players.length!==4 || g.players.some(p=>typeof p?.name!=='string') ||
-  new Set(g.players.map(p=>nicknameKey(p.name))).size!==4) throw Error('Neveljavni dvojici.');
+ if (![4,6].includes(g.players.length) || g.players.some(p=>typeof p?.name!=='string') ||
+  new Set(g.players.map(p=>nicknameKey(p.name))).size!==g.players.length) throw Error('Neveljavne dvojice.');
  const players = g.players.map(({name})=>({name,score:g.start,darts:0,turns:0,points:0,history:[]}));
- let current = 0, winner = null;
+ const places = [];
+ let current = 0;
  const history = [...g.history].reverse().map(original=>{
   const player = players[current];
-  if (winner!==null || original?.player!==player.name || !Array.isArray(original.throws) ||
+  if (places.length>=players.length/2-1 || original?.player!==player.name || !Array.isArray(original.throws) ||
    !original.throws.length || original.throws.length>3) throw Error('Neveljavna zgodovina dvojic.');
   const darts = original.throws.map(d=>dart(d.n,d.m));
   const state = evaluate(player.score,darts,g.rule);
   const entry = {player:player.name,throws:darts.slice(0,state.count),total:state.total,
    before:player.score,after:state.remaining,bust:state.bust,win:state.win};
-  player.score = players[(current+2)%4].score = state.remaining;
+  player.score = players[partnerIndex(current,players)].score = state.remaining;
   player.points += state.bust ? 0 : state.total;
   player.darts += state.count;
   player.turns++;
   player.history.push(entry);
-  if (state.win) winner = current;
-  else current = (current+1)%4;
+  if (state.win) places.push(current);
+  current = nextUnplaced(players,current);
   return entry;
  }).reverse();
- const darts = winner===null ? g.throws.map(d=>dart(d.n,d.m)) : [];
- return {...g,players,history,current,places:winner===null?[]:[winner],podiumPending:false,
-  winner:winner===null?null:players[winner].name,
+ const complete = places.length>=players.length/2-1 || (places.length>0 && !!g.winner);
+ const podiumPending = !complete && places.length>0 && !!g.podiumPending && history[0]?.win;
+ if (complete || podiumPending) current = places[places.length-1];
+ const darts = complete || podiumPending ? [] : g.throws.map(d=>dart(d.n,d.m));
+ return {...g,players,history,current,places,podiumPending,
+  winner:complete?players[places[0]].name:null,
   throws:darts.slice(0,evaluate(players[current].score,darts,g.rule).count)};
 }
 
