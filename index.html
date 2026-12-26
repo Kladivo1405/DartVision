@@ -276,6 +276,23 @@ body:has(.winner-dialog[open]){overflow:hidden}
   to{opacity:1;transform:translateY(0) scale(1)}
  }
 }
+.archive-nav{margin-bottom:20px}
+#archive{text-align:left;padding:0 16px 16px;max-height:88dvh;overflow-wrap:anywhere}
+.archive-bar{display:flex;justify-content:space-between;position:sticky;top:0;background:var(--panel);padding:12px 0;z-index:1}
+#archiveTitle{margin:8px 0 16px}
+.profile-link{display:inline;padding:0;border:0;background:none;color:inherit;font:inherit;min-height:0;text-align:left;text-decoration:underline;text-decoration-color:#73935a;text-underline-offset:4px}
+.archive-row,.profile-stat{display:flex;align-items:center;gap:10px;width:100%;padding:12px 0;border:0;border-radius:0;border-top:1px solid var(--line);background:none;color:var(--text);text-align:left;font-size:15px}
+.archive-row span{min-width:0;flex:1}
+.archive-row small{color:var(--muted);display:block;font-weight:400;margin:4px 0}
+.profile-stat{justify-content:space-between;font-weight:400;scroll-margin-top:68px}
+.profile-stat b,.archive-row em{color:var(--green);font-style:normal;text-align:right}
+#archiveBody>.profile-avatar{width:96px;height:96px;margin:0 auto 15px;display:grid;font-size:36px}
+#archiveBody h3{margin:20px 0 10px}
+#archiveBody summary{cursor:pointer;padding:14px 0;font-weight:700}
+.trend{background:#101712;padding:12px;border-radius:14px;margin-bottom:12px}
+.trend svg{display:block;width:100%;height:auto}
+.trend input{padding:0;accent-color:var(--green);width:100%}
+.trend output{color:var(--green);font-weight:700}
 </style>
 </head>
 <body>
@@ -578,7 +595,7 @@ body:has(.winner-dialog[open]){overflow:hidden}
   </div>
   <div class="actions">
    <button id="sideReplay" onclick="replaySideGame()" hidden>IGRAJ ZNOVA</button>
-   <button class="secondary" onclick="leaveSideGame()">NASTAVITVE</button>
+   <button class="secondary" id="sideExit" onclick="leaveSideGame()">NASTAVITVE</button>
   </div>
  </div>
 </section>
@@ -597,6 +614,10 @@ body:has(.winner-dialog[open]){overflow:hidden}
 <section id="leaderboard" class="screen">
  <div class="panel">
   <div class="actions" style="margin:0 0 16px"><button class="secondary" onclick="closeLeaderboard()">NAZAJ</button></div>
+  <div class="actions archive-nav">
+   <button onclick="openArchive('games')">ARHIV IGER</button>
+   <button class="secondary" onclick="openArchive('players')">IGRALCI</button>
+  </div>
   <h1>Skupna lestvica</h1>
   <p class="note" id="leaderScope">Končane igre v tem brskalniku. Uporabljaj isti vzdevek za skupno statistiko.</p>
   <div id="kingPikada" hidden></div>
@@ -641,6 +662,14 @@ body:has(.winner-dialog[open]){overflow:hidden}
  </div>
 </section>
 </main>
+<dialog id="archive" class="winner-dialog" aria-labelledby="archiveTitle">
+ <div class="archive-bar">
+  <button class="tiny secondary" id="archiveBack" onclick="backArchive()">‹ NAZAJ</button>
+  <button class="tiny secondary" onclick="$('archive').close()">ZAPRI</button>
+ </div>
+ <h2 id="archiveTitle"></h2>
+ <div id="archiveBody"></div>
+</dialog>
 <dialog id="kikoWelcome" class="winner-dialog" aria-labelledby="kikoWelcomeTitle">
  <h2 id="kikoWelcomeTitle">IGRA V KATERI KIKO VEDNO IZGUBI 😁</h2>
  <div id="kikoWelcomeAvatar"></div>
@@ -726,6 +755,7 @@ function applyGroupSnapshot(snapshot) {
  if ($('kikoWelcome').open) $('kikoWelcomeAvatar').innerHTML = avatarMarkup('Kiko');
  if ($('setup').classList.contains('active')) renderPlayerInputs();
  if ($('leaderboard').classList.contains('active')) renderLeaderboard();
+ if ($('archive').open) renderArchive();
 }
 
 async function joinGroup(event) {
@@ -798,7 +828,7 @@ async function syncGroup() {
 
 function importLocalIntoGroup() {
  if (!sharedCode || !confirm('Deli lokalne profilne slike in končane rezultate z vsemi v skupini?')) return;
- const records = readCompletedGames(true);
+ const records = readArchive(true);
  const names = new Map([...roster,...records.flatMap(r=>r.players.map(p=>p.name))]
   .map(name=>[nicknameKey(name),name]));
  for (const [key,name] of names) {
@@ -1293,7 +1323,7 @@ function startSelectedGame() {
 
 function startSideGame(type,names) {
  stopCamera();
- sideGame = {type,names,current:0,turn:[],mode:'S',progress:names.map(()=>0),
+ sideGame = {type,names,id:newRecordId(),startedAt:Date.now(),visits:[],current:0,turn:[],mode:'S',progress:names.map(()=>0),
   attempts:names.map(()=>0),winner:null,lastVisit:null,record:null};
  showScreen('sideGame');
  window.scrollTo(0,0);
@@ -1307,6 +1337,7 @@ function replaySideGame() {
 function leaveSideGame() {
  if (sideGame.winner===null && (sideGame.lastVisit || sideGame.turn.length) &&
   !confirm('Končam to igro in se vrnem na nastavitve?')) return;
+ if (sideGame.type==='party' && sideGame.visits.length && !archiveSideGame()) return;
  sideGame = null;
  showScreen('setup');
  renderPlayerInputs();
@@ -1424,6 +1455,9 @@ function confirmSideTurn() {
    if (names.length===1) sideGame.record = recordSoloBest(sideGame.attempts[current]);
   }
  }
+ if (!targets) sideGame.attempts[current]+=turn.length;
+ sideGame.visits.push([current,turn.map(dartDisplayLabel).join(' '),sideGame.progress[current]]);
+ if (sideGame.winner!==null) archiveSideGame();
  const hasQuiz = type==='party' && turn[0].n===2;
  sideGame.lastVisit = {name:names[current],turn,quiz:hasQuiz ? drawPartyQuestion() : null};
  if (sideGame.winner===null) sideGame.current = (current+1)%names.length;
@@ -1441,6 +1475,7 @@ function renderSideGame(reveal = false) {
  const preview = party ? null : sideProgressAfter(turn);
  const name = names[current];
  $('sideTitle').textContent = title;
+ $('sideExit').textContent = party ? 'KONČAJ IGRO' : 'NASTAVITVE';
  $('sideProgress').hidden = party;
  $('sideProgress').innerHTML = party ? '' : names.map((player,i)=>
   `<div class="player-card ${i===current?'current':''}"><b>${esc(player)}</b>
@@ -1789,6 +1824,10 @@ function newRecordId() {
 }
 
 function readCompletedGames(localOnly = false) {
+ return readArchive(localOnly).filter(record=>record.start!==0);
+}
+
+function readArchive(localOnly = false) {
  if (sharedCode && !localOnly) return [...new Map([...sharedResults,...Object.entries(sharedOutbox.results)]).values()];
  const records = [];
  for (let i=0;i<localStorage.length;i++) {
@@ -1798,6 +1837,29 @@ function readCompletedGames(localOnly = false) {
   if (raw) records.push(JSON.parse(raw));
  }
  return records;
+}
+
+function storeMatch(record,visits) {
+ // Keep the summary syncable even for unusually long matches (10 kB RPC limit).
+ if (JSON.stringify(visits).length + JSON.stringify(record).length + visits.length*4 < 9000)
+  record.visits = visits;
+ const key = RECORD_PREFIX + record.id;
+ localStorage.setItem(key,JSON.stringify(record));
+ addToGroupOutbox('results',record.id,record);
+}
+
+function archiveSideGame() {
+ const {id,startedAt,names,type,attempts,progress,winner,visits} = sideGame;
+ const recordedAt = Date.now();
+ try {
+  storeMatch({id,recordedAt,start:0,rule:type,winner,seconds:Math.max(0,Math.floor((recordedAt-startedAt)/1000)),
+   players:names.map((name,i)=>({name,darts:attempts[i],points:progress[i],
+    turns:visits.filter(([index])=>index===i).length}))},visits);
+  return true;
+ } catch(e) {
+  toast('Ni prostora za shranjevanje igre.');
+  return false;
+ }
 }
 
 function recordCompletedGame(finished) {
@@ -1818,13 +1880,16 @@ function recordCompletedGame(finished) {
    id:finished.recordId, start:finished.start, rule:finished.rule,
    recordedAt:Date.now(),
    seconds, winner, ...(finished.doubles ? {doubles:true} : {}), places:[...(finished.places || [winner])],
-   players:finished.players.map(({name,darts,turns,points,history})=>({
-    name,darts,turns,points,
+   players:finished.players.map(({name,darts,turns,points,history,score})=>({
+    name,darts,turns,points,score,maxVisits:history.filter(h=>!h.bust && h.total===180).length,busts:history.filter(h=>h.bust).length,
+    checkout:history.find(h=>h.win)?.total ?? null,
     bestVisit:history.length ? history.reduce((best,turn)=>Math.max(best,turn.bust?0:turn.total),0) : null
    }))
   };
-  localStorage.setItem(key, JSON.stringify(record));
-  addToGroupOutbox('results',record.id,record);
+  const visits = finished.history.slice().reverse().map(h=>[
+   finished.players.findIndex(p=>p.name===h.player),h.throws.map(dartDisplayLabel).join(' '),h.bust?'BUST':h.total
+  ]);
+  storeMatch(record,visits);
   return true;
  } catch(e) {
   toast('Rezultata ni bilo mogoče shraniti na lestvico.');
@@ -1979,6 +2044,215 @@ function renderHeadToHead(records) {
  } catch(e) { out.textContent = 'Primerjave ni bilo mogoče prebrati.'; }
 }
 
+const archiveStack = [];
+function profileLink(name) {
+ return `<button class="profile-link" data-name="${esc(name)}" onclick="openArchive('profile',this.dataset.name)">${esc(name)}</button>`;
+}
+
+function openArchive(view,key='') {
+ const dialog=$('archive');
+ if (!dialog.open) {
+  archiveStack.length=0;
+  dialog.showModal();
+ } else archiveStack.at(-1).scroll=dialog.scrollTop;
+ archiveStack.push({view,key,scroll:0});
+ renderArchive();
+ dialog.scrollTop=0;
+}
+
+function backArchive() {
+ archiveStack.pop();
+ if (!archiveStack.length) return $('archive').close();
+ renderArchive();
+ $('archive').scrollTop=archiveStack.at(-1).scroll;
+}
+
+function matchTitle(record) {
+ if (record.start===0) return SIDE_GAMES[record.rule]?.title ?? 'Posebna igra';
+ const format = `${record.start} · ${RULE_NAMES[record.rule]}`;
+ if (!record.doubles) return format;
+ return format + (record.players.length===6 ? ' · 3 dvojice' : ' · 2 dvojici');
+}
+
+function matchDate(record) {
+ return record.recordedAt ? new Date(record.recordedAt).toLocaleString('sl-SI',{dateStyle:'short',timeStyle:'short'}) : 'Datum ni znan';
+}
+
+function wonMatch(record,index) {
+ return record.winner===index || (record.doubles && partnerIndex(index,record.players)===record.winner);
+}
+
+function matchList(matches) {
+ return matches.map(r=>{
+  const winners=r.players.filter((p,i)=>wonMatch(r,i)).map(p=>p.name);
+  const lineup=r.doubles ? r.players.slice(0,r.players.length/2).map((player,i)=>
+   player.name+' + '+r.players[partnerIndex(i,r.players)].name).join(' · ') :
+   r.players.map(p=>p.name).join(' · ');
+  return `<button class="archive-row" data-id="${esc(r.id)}" onclick="openArchive('match',this.dataset.id)">
+   <span><small>${matchDate(r)}</small>${esc(matchTitle(r))}
+   <small>${esc(lineup)}</small>
+   ${winners.length?`<em>🏆 ${esc(winners.join(' in '))}</em>`:''}</span>›</button>`;
+ }).join('') || '<p class="note">Še ni posameznih zaključenih iger.</p>';
+}
+
+function matchDetails(r) {
+ const teams=r.doubles?r.players.length/2:r.players.length;
+ const places=(r.places || [r.winner]).map(i=>i%teams);
+ function remaining(i) {
+  const p=r.players[i];
+  return p.score ?? Math.max(0,r.start-p.points-(r.doubles?r.players[i+teams].points:0));
+ }
+ const order=Array.from({length:teams},(_,i)=>i);
+ if (r.rule!=='party') order.sort((a,b)=>{
+  const rank=i=>places.includes(i)?places.indexOf(i):teams;
+  return rank(a)-rank(b) || (r.start===0?r.players[b].points-r.players[a].points:remaining(a)-remaining(b));
+ });
+ const rows=order.map((i,rank)=>{
+  const members=r.doubles?[r.players[i],r.players[i+teams]]:[r.players[i]];
+  const result=r.start===0 ? (r.rule==='party'?'':`${members[0].points} / ${SIDE_GAMES[r.rule].targets.length} tarč`) : `${remaining(i)} ostane`;
+  const place=r.rule==='party'?'':rank===0?'🏆 ':`${rank+1}. `;
+  return `<h3>${place}${r.doubles?teamName(i,teams):profileLink(members[0].name)} ${result?'· '+esc(result):''}</h3>`+
+   members.map(p=>{
+    const stats=[`${p.turns} potez`,`${p.darts} puščic`];
+    if (r.start) {
+     stats.push(`${p.points} točk`,`povp. ${statNumber(p.darts?p.points*3/p.darts:null)} / 3`);
+     if (p.bestVisit!=null) stats.push(`najvišja serija ${p.bestVisit}`);
+     if (p.maxVisits) stats.push(`180 × ${p.maxVisits}`);
+     if (p.busts!=null) stats.push(`BUST × ${p.busts}`);
+     if (p.checkout) stats.push(`zaključek ${p.checkout}`);
+    }
+    return `${r.doubles?profileLink(p.name):''}<p class="note">${esc(stats.join(' · '))}</p>`;
+   }).join('');
+ }).join('');
+ const log=Array.isArray(r.visits)?`<details><summary>Potek igre · ${r.visits.length} potez</summary>${r.visits.map(([i,hits,value],j)=>
+  `<div class="history-row"><span>${j+1}. ${esc(r.players[i]?.name)} · ${esc(hits)}</span><b>${r.rule==='party'?'':esc(value)}</b></div>`).join('')}</details>`:
+  '<p class="note">Posamezni meti za to igro niso na voljo.</p>';
+ return `<p class="note">${matchDate(r)}${r.seconds==null?'':' · '+formatElapsed(r.seconds)+(r.start?' do zmage':'')}</p>${rows}${log}`;
+}
+
+function trendChart(points,label) {
+ if (!points.length) return '<p class="note">Za ta graf še ni datiranih rezultatov.</p>';
+ const values=points.map(p=>p.value);
+ const low=Math.min(...values),high=Math.max(...values);
+ const first=points[0].date,last=points.at(-1).date;
+ const positions=points.map((p,i)=>{
+  const fraction=last===first?(points.length===1 ? 0.5 : i/(points.length-1)):(p.date-first)/(last-first);
+  return [12+276*fraction,high===low?70:118-96*(p.value-low)/(high-low)];
+ });
+ const captions=points.map(p=>matchDate({recordedAt:p.date})+' · '+statNumber(p.value));
+ const dates=[first,last].map(t=>new Date(t).toLocaleDateString('sl-SI'));
+ return `<div class="trend"><b>${esc(label)}</b>
+  <svg viewBox="0 0 300 152" role="img" aria-label="${esc(label)}">
+   <path d="M12 22H288 M12 70H288 M12 118H288" stroke="#394a40"/>
+   <polyline points="${positions.join(' ')}" fill="none" stroke="var(--green)" stroke-width="2.5" stroke-linejoin="round"/>
+   ${positions.map(([x,y],i)=>`<circle cx="${x}" cy="${y}" r="3" fill="var(--green)"><title>${captions[i]}</title></circle>`).join('')}
+   <circle id="trendMarker" cx="${positions.at(-1)[0]}" cy="${positions.at(-1)[1]}" r="6" fill="none" stroke="white" stroke-width="2"/>
+   <g font-size="11" fill="currentColor"><text x="8" y="13">${statNumber(high)}</text>
+   ${low===high?'':`<text x="8" y="133">${statNumber(low)}</text>`}
+   <text x="8" y="149">${dates[0]}</text><text x="292" y="149" text-anchor="end">${dates[1]}</text></g>
+  </svg>
+  ${points.length>1?`<input type="range" min="0" max="${points.length-1}" value="${points.length-1}" aria-label="Izberi igro" oninput="selectTrendPoint(this)">`:'<p class="note">Za trend potrebuješ še eno igro.</p>'}
+  <output>${captions.at(-1)}</output></div>`;
+}
+
+function selectTrendPoint(input) {
+ const chart=input.closest('.trend');
+ const point=chart.querySelectorAll('circle')[input.valueAsNumber];
+ for (const attr of ['cx','cy']) $('trendMarker').setAttribute(attr,point.getAttribute(attr));
+ chart.querySelector('output').textContent=point.textContent;
+}
+
+function playerDetails(name,records,matches,state) {
+ const key=nicknameKey(name);
+ const summary=summarizePlayers(records.filter(r=>r.start!==0)).find(p=>nicknameKey(p.name)===key);
+ const games=matches.filter(r=>r.players.some(p=>nicknameKey(p.name)===key));
+ const classic=games.filter(r=>r.start!==0 && r.recordedAt).reverse().map(r=>{
+  const i=r.players.findIndex(p=>nicknameKey(p.name)===key);
+  return {...r.players[i],date:r.recordedAt,win:wonMatch(r,i)};
+ });
+ let html=avatarMarkup(name);
+ if (summary) {
+  const s=summary;
+  const detailed=classic.filter(p=>p.busts!=null);
+  const checkouts=detailed.filter(p=>p.checkout);
+  const stats=[
+   ['Igre',s.games,(_,i)=>i+1],['Zmage',s.wins,p=>Number(p.win)],
+   ['Porazi',s.losses,p=>Number(!p.win)],['Delež zmag',statNumber(s.wins*100/s.games)+' %',p=>Number(p.win)],
+   ['Povprečje na 3 puščice',statNumber(s.darts?s.points*3/s.darts:null),p=>p.darts?p.points*3/p.darts:null],
+   ['Najboljše povprečje',statNumber(s.peak),p=>p.darts?p.points*3/p.darts:null],
+   ['Najvišja serija',statNumber(s.visit),p=>p.bestVisit],
+   ['Poteze',s.turns,p=>p.turns],['Puščice',s.darts,p=>p.darts]
+  ];
+  if (detailed.length) {
+   stats.push(['BUST',detailed.reduce((sum,p)=>sum+p.busts,0),p=>p.busts]);
+   stats.push(['Serije 180',detailed.reduce((sum,p)=>sum+(p.maxVisits || 0),0),p=>p.maxVisits]);
+  }
+  if (checkouts.length) stats.push(['Najvišji zaključek',Math.max(...checkouts.map(p=>p.checkout)),p=>p.checkout]);
+  html+='<h3>Klasični pikado</h3><p class="note">Tapni podatek za graf po igrah.</p>';
+  if (s.historical) html+='<p class="note">Seštevki vključujejo zgodovinski povzetek. Grafi prikazujejo posamezne datirane igre.</p>';
+  html+=stats.map(([label,total,read],index)=>{
+   const open=state.metric===index;
+   let chart='';
+   if (open) {
+    let running=0;
+    const points=classic.map((p,i)=>{
+     let value=read(p,i);
+     if (index===1 || index===2) value=running+=value;
+     if (index===3) value=(running+=value)*100/(i+1);
+     if (index===5 && value!=null) value=running=Math.max(running,value);
+     return {date:p.date,value};
+    }).filter(p=>Number.isFinite(p.value));
+    chart=trendChart(points,index>=6?label+' na igro':label);
+   }
+   return `<button class="profile-stat" aria-expanded="${open}" onclick="toggleTrend(${index})">${label}<b>${esc(total)} ${open?'▴':'▾'}</b></button>${chart}`;
+  }).join('');
+  for (const best of s.best.values()) {
+   html+=`<h3>${esc(matchTitle(best))}</h3><p class="note">Najmanj potez · ${esc(best.turns)}<br>Najmanj puščic · ${esc(best.darts)}${best.seconds==null?'':'<br>Najhitrejša zmaga · '+formatElapsed(best.seconds)}</p>`;
+  }
+ }
+ for (const [type,definition] of Object.entries(SIDE_GAMES)) {
+  const special=games.filter(r=>r.rule===type);
+  if (!special.length) continue;
+  const victories=special.filter(r=>nicknameKey(r.players[r.winner]?.name || '')===key);
+  html+=`<h3>${esc(definition.title)}</h3><p class="note">${special.length} iger${type==='party'?'':' · '+victories.length+' zmag'}${victories.length?' · najmanj '+Math.min(...victories.map(r=>r.players[r.winner].darts))+' puščic':''}</p>`;
+ }
+ return html+'<h3>Odigrane igre</h3>'+matchList(games);
+}
+
+function toggleTrend(index) {
+ const state=archiveStack.at(-1);
+ state.metric=state.metric===index?null:index;
+ renderArchive();
+ const row=$('archiveBody').querySelectorAll('.profile-stat')[index];
+ row.focus({preventScroll:true});
+ if (state.metric!=null) row.scrollIntoView({block:'start'});
+}
+
+function renderArchive() {
+ const state=archiveStack.at(-1);
+ const records=readArchive();
+ const matches=records.filter(r=>!r.historicalSummary).sort((a,b)=>b.recordedAt-a.recordedAt);
+ let title,body;
+ if (state.view==='games') {
+  title='Arhiv iger';
+  body=matchList(matches);
+ } else if (state.view==='players') {
+  title='Igralci';
+  body=rosterOptions(records).sort((a,b)=>a.localeCompare(b,'sl')).map(name=>
+   `<button class="archive-row" data-name="${esc(name)}" onclick="openArchive('profile',this.dataset.name)">${avatarMarkup(name)}<span>${esc(name)}</span>›</button>`).join('');
+ } else if (state.view==='match') {
+  const match=matches.find(r=>r.id===state.key);
+  title=match?matchTitle(match):'Igra';
+  body=match?matchDetails(match):'Igra ni na voljo.';
+ } else {
+  title=state.key;
+  body=playerDetails(state.key,records,matches,state);
+ }
+ $('archiveTitle').textContent=title;
+ $('archiveBody').innerHTML=body;
+}
+
+
 function renderLeaderboardOverview(players, query) {
  const ranked = [...players].sort((a,b)=>
   b.wins/b.games-a.wins/a.games || b.wins-a.wins || a.name.localeCompare(b.name,'sl'));
@@ -1988,7 +2262,7 @@ function renderLeaderboardOverview(players, query) {
  crown.innerHTML = king ? `<article class="king-card">
   <h2>King Pikada</h2>
   ${avatarMarkup(king.name)}
-  <div class="king-name">${esc(king.name)}</div>
+  <div class="king-name">${profileLink(king.name)}</div>
   <div class="record-summary">${statNumber(king.wins/king.games*100)} % zmag</div>
   <span class="note">${king.wins} / ${king.games} iger</span>
  </article>` : '';
@@ -1997,7 +2271,7 @@ function renderLeaderboardOverview(players, query) {
   `<table class="leader-overview" aria-label="Skupna lestvica po odstotku zmag">
    <thead><tr><th scope="col">Igralec</th><th scope="col">Zmage</th><th scope="col" aria-sort="descending">Delež zmag</th></tr></thead>
    <tbody>${rows.map(({player,rank})=>`<tr>
-    <td>${rank+1}. ${esc(player.name)}</td><td>${player.wins}</td>
+    <td>${rank+1}. ${profileLink(player.name)}</td><td>${player.wins}</td>
     <td>${statNumber(player.wins/player.games*100)} %</td>
    </tr>`).join('')}</tbody>
   </table>` : (players.length?'Za ta vzdevek ni zadetkov.':'Še ni končanih iger.');
@@ -2044,7 +2318,7 @@ function renderLeaderboard() {
    visit:'točk', turns:'potez', darts:'puščic'
   };
   out.innerHTML = rows.map(({p,rank})=>`<article class="player-record metric-row">
-   <h3>${rank+1}. ${esc(p.name)}</h3>
+   <h3>${rank+1}. ${profileLink(p.name)}</h3>
    <strong class="ranked-stat">${metric==='time' ? formatElapsed(value(p)) : `${statNumber(value(p))} ${units[metric]}`}</strong>
   </article>`).join('') || (ranked.length?'Za ta vzdevek ni zadetkov.':'Za to lestvico še ni rezultatov.');
   renderHeadToHead(records);
